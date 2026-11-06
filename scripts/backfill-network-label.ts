@@ -22,7 +22,9 @@ async function main() {
   ] as const;
   let total = 0;
   for (const m of models) {
-    const r = await (db[m] as { updateMany: (a: { where: { network: string }; data: { network: string } }) => Promise<{ count: number }> }).updateMany({
+    // Bridge through unknown: the union of Prisma delegates does not overlap the
+    // narrow call shape directly, but every listed model has a  column.
+    const r = await (db[m] as unknown as { updateMany: (a: { where: { network: string }; data: { network: string } }) => Promise<{ count: number }> }).updateMany({
       where: { network: "solana-testnet" },
       data: { network: "solana-devnet" },
     });

@@ -5,8 +5,8 @@
 import { describe, it, expect } from "bun:test";
 import { metadata } from "../src/app/layout";
 
-const { resolveAlternates } = require("next/dist/lib/metadata/resolvers/resolve-basics.js");
-const { resolveOpenGraph } = require("next/dist/lib/metadata/resolvers/resolve-opengraph.js");
+import { resolveAlternates } from "next/dist/lib/metadata/resolvers/resolve-basics.js";
+import { resolveOpenGraph } from "next/dist/lib/metadata/resolvers/resolve-opengraph.js";
 
 const base = new URL("https://orzaryn.svalley.tech");
 const context = { trailingSlash: false };

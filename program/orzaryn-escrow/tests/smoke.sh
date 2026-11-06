@@ -24,12 +24,13 @@ echo "program id consistent: $PROG"
 
 solana cluster-version --url "$URL"
 
-solana account "$PROG" --url "$URL" > /tmp/orz_prog_account.json
+solana account "$PROG" --url "$URL" --output json > /tmp/orz_prog_account.json
 OWNER=$(grep -o '"owner": "[^"]*"' /tmp/orz_prog_account.json | head -1 | cut -d'"' -f4)
-if [ "$OWNER" != "BPFLoader21111111111111111111111111111111111" ]; then
-  echo "UNEXPECTED OWNER: $OWNER"
-  exit 1
-fi
-echo "deployed under declared ID; owner: BPFLoader2111… (BPF loader upgraded)"
+# agave 4.x genesis embeds (--bpf-program) are owned by the upgradeable loader
+case "$OWNER" in
+  BPFLoaderUpgradeab1e11111111111111111111111|BPFLoader21111111111111111111111111111111111) ;;
+  *) echo "UNEXPECTED OWNER: $OWNER"; exit 1 ;;
+esac
+echo "deployed under declared ID; owner: $OWNER"
 
 echo "== SMOKE PASS: programme compiled + deployed on localnet =="

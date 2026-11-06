@@ -1,0 +1,1690 @@
+{
+  "address": "orZk41HX7uemYZK66UZU6xJeMbeiWdo9Cmb7C8x7kNu",
+  "metadata": {
+    "name": "orzaryn_escrow",
+    "version": "0.1.0",
+    "spec": "0.1.0",
+    "description": "ORZARYN escrow program — mandate-bounded work-order settlement (STAGING SOURCE, UNCOMPILED — see README)"
+  },
+  "instructions": [
+    {
+      "name": "buyer_accept_and_release",
+      "docs": [
+        "9. Buyer acceptance (Stage 13 #9) + 10. Release — ONE-TIME settlement (Stage 13 #10)."
+      ],
+      "discriminator": [
+        125,
+        118,
+        188,
+        81,
+        160,
+        146,
+        169,
+        233
+      ],
+      "accounts": [
+        {
+          "name": "platform"
+        },
+        {
+          "name": "organisation",
+          "relations": [
+            "mandate"
+          ]
+        },
+        {
+          "name": "mandate",
+          "relations": [
+            "work_order"
+          ]
+        },
+        {
+          "name": "work_order"
+        },
+        {
+          "name": "dispute",
+          "optional": true
+        },
+        {
+          "name": "escrow_token_account",
+          "writable": true
+        },
+        {
+          "name": "provider_token_account",
+          "writable": true
+        },
+        {
+          "name": "fee_token_account",
+          "writable": true
+        },
+        {
+          "name": "treasury_token_account",
+          "writable": true
+        },
+        {
+          "name": "buyer_authority",
+          "signer": true
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": [
+        {
+          "name": "_work_order_id",
+          "type": "u64"
+        },
+        {
+          "name": "fee_bps",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "commit_evidence",
+      "docs": [
+        "8. Delivery evidence commitment — hash only; content stays off-chain (Stage 13 #8)."
+      ],
+      "discriminator": [
+        91,
+        113,
+        9,
+        164,
+        213,
+        12,
+        27,
+        29
+      ],
+      "accounts": [
+        {
+          "name": "platform"
+        },
+        {
+          "name": "work_order"
+        },
+        {
+          "name": "mandate",
+          "relations": [
+            "work_order"
+          ]
+        },
+        {
+          "name": "provider_record"
+        },
+        {
+          "name": "provider_authority",
+          "signer": true
+        }
+      ],
+      "args": [
+        {
+          "name": "_work_order_id",
+          "type": "u64"
+        },
+        {
+          "name": "evidence_hash",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "create_mandate",
+      "docs": [
+        "3. Mandate creation — bounded spending authority for ONE agent (Stage 13 #3)."
+      ],
+      "discriminator": [
+        230,
+        170,
+        158,
+        68,
+        33,
+        169,
+        16,
+        158
+      ],
+      "accounts": [
+        {
+          "name": "organisation",
+          "writable": true
+        },
+        {
+          "name": "mandate",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  110,
+                  100,
+                  97,
+                  116,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "organisation"
+              },
+              {
+                "kind": "arg",
+                "path": "mandate_id"
+              }
+            ]
+          }
+        },
+        {
+          "name": "agent_authority"
+        },
+        {
+          "name": "authority",
+          "writable": true,
+          "signer": true,
+          "relations": [
+            "organisation"
+          ]
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "mandate_id",
+          "type": "u64"
+        },
+        {
+          "name": "per_purchase_limit",
+          "type": "u64"
+        },
+        {
+          "name": "daily_limit",
+          "type": "u64"
+        },
+        {
+          "name": "aggregate_budget",
+          "type": "u64"
+        },
+        {
+          "name": "approval_threshold",
+          "type": {
+            "option": "u64"
+          }
+        },
+        {
+          "name": "expires_at",
+          "type": "i64"
+        }
+      ]
+    },
+    {
+      "name": "create_work_order",
+      "docs": [
+        "5. Work-order creation — agent signs WITHIN mandate bounds (Stage 13 #5).",
+        "Terms hash binds the immutable commercial terms; above-threshold amounts",
+        "require the buyer authority as an additional signer."
+      ],
+      "discriminator": [
+        143,
+        17,
+        248,
+        200,
+        217,
+        85,
+        10,
+        175
+      ],
+      "accounts": [
+        {
+          "name": "platform",
+          "writable": true
+        },
+        {
+          "name": "organisation",
+          "relations": [
+            "mandate"
+          ]
+        },
+        {
+          "name": "mandate"
+        },
+        {
+          "name": "work_order",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  119,
+                  111,
+                  114,
+                  107,
+                  111,
+                  114,
+                  100,
+                  101,
+                  114
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mandate"
+              },
+              {
+                "kind": "arg",
+                "path": "work_order_id"
+              }
+            ]
+          }
+        },
+        {
+          "name": "provider_record"
+        },
+        {
+          "name": "agent_authority",
+          "docs": [
+            "Agent authority — signs within mandate; the agent never gains escrow authority"
+          ],
+          "signer": true
+        },
+        {
+          "name": "buyer_authority",
+          "docs": [
+            "Required signer when amount ≥ approval threshold"
+          ],
+          "signer": true,
+          "optional": true
+        },
+        {
+          "name": "payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "work_order_id",
+          "type": "u64"
+        },
+        {
+          "name": "amount",
+          "type": "u64"
+        },
+        {
+          "name": "terms_hash",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "delivery_deadline",
+          "type": "i64"
+        }
+      ]
+    },
+    {
+      "name": "fund_escrow",
+      "docs": [
+        "6. Escrow funding — treasury PDA moves `amount` into the work-order escrow",
+        "token account; state → Funded (Stage 13 #6)."
+      ],
+      "discriminator": [
+        155,
+        18,
+        218,
+        141,
+        182,
+        213,
+        69,
+        201
+      ],
+      "accounts": [
+        {
+          "name": "platform"
+        },
+        {
+          "name": "organisation",
+          "relations": [
+            "mandate"
+          ]
+        },
+        {
+          "name": "mandate",
+          "relations": [
+            "work_order"
+          ]
+        },
+        {
+          "name": "work_order"
+        },
+        {
+          "name": "treasury",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  114,
+                  101,
+                  97,
+                  115,
+                  117,
+                  114,
+                  121
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "organisation"
+              }
+            ]
+          }
+        },
+        {
+          "name": "usdc_mint"
+        },
+        {
+          "name": "treasury_token_account",
+          "writable": true
+        },
+        {
+          "name": "escrow_token_account",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  101,
+                  115,
+                  99,
+                  114,
+                  111,
+                  119
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "work_order"
+              }
+            ]
+          }
+        },
+        {
+          "name": "buyer_authority",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "_work_order_id",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "fund_treasury",
+      "docs": [
+        "2. Treasury funding — buyer moves USDC into the org treasury PDA (Stage 13 #2)."
+      ],
+      "discriminator": [
+        71,
+        154,
+        45,
+        220,
+        206,
+        32,
+        174,
+        239
+      ],
+      "accounts": [
+        {
+          "name": "platform"
+        },
+        {
+          "name": "organisation"
+        },
+        {
+          "name": "treasury",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  114,
+                  101,
+                  97,
+                  115,
+                  117,
+                  114,
+                  121
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "organisation"
+              }
+            ]
+          }
+        },
+        {
+          "name": "treasury_token_account",
+          "writable": true
+        },
+        {
+          "name": "buyer_token_account",
+          "writable": true
+        },
+        {
+          "name": "buyer_authority",
+          "signer": true
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": [
+        {
+          "name": "amount",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "initialize_platform",
+      "docs": [
+        "0. Platform registration — fixes the canonical USDC mint (Stage 13 #1)."
+      ],
+      "discriminator": [
+        119,
+        201,
+        101,
+        45,
+        75,
+        122,
+        89,
+        3
+      ],
+      "accounts": [
+        {
+          "name": "platform",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  108,
+                  97,
+                  116,
+                  102,
+                  111,
+                  114,
+                  109
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "platform_authority",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "usdc_mint"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "platform_id",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "open_dispute",
+      "docs": [
+        "12. Dispute — freezes settlement until resolve/refund path (Stage 13 #12)."
+      ],
+      "discriminator": [
+        137,
+        25,
+        99,
+        119,
+        23,
+        223,
+        161,
+        42
+      ],
+      "accounts": [
+        {
+          "name": "work_order"
+        },
+        {
+          "name": "mandate",
+          "relations": [
+            "work_order"
+          ]
+        },
+        {
+          "name": "dispute",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  100,
+                  105,
+                  115,
+                  112,
+                  117,
+                  116,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "work_order"
+              }
+            ]
+          }
+        },
+        {
+          "name": "disputer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "_work_order_id",
+          "type": "u64"
+        },
+        {
+          "name": "reason_hash",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "provider_accept",
+      "docs": [
+        "7. Provider acceptance — only the approved provider of record (Stage 13 #7)."
+      ],
+      "discriminator": [
+        56,
+        31,
+        104,
+        95,
+        46,
+        231,
+        185,
+        2
+      ],
+      "accounts": [
+        {
+          "name": "platform"
+        },
+        {
+          "name": "work_order"
+        },
+        {
+          "name": "mandate",
+          "relations": [
+            "work_order"
+          ]
+        },
+        {
+          "name": "provider_record"
+        },
+        {
+          "name": "provider_authority",
+          "signer": true
+        }
+      ],
+      "args": [
+        {
+          "name": "_work_order_id",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "refund",
+      "docs": [
+        "11. Refund — requires dispute record or passed deadline; ONE-TIME (Stage 13 #11)."
+      ],
+      "discriminator": [
+        2,
+        96,
+        183,
+        251,
+        63,
+        208,
+        46,
+        46
+      ],
+      "accounts": [
+        {
+          "name": "platform"
+        },
+        {
+          "name": "organisation",
+          "relations": [
+            "mandate"
+          ]
+        },
+        {
+          "name": "mandate",
+          "relations": [
+            "work_order"
+          ]
+        },
+        {
+          "name": "work_order"
+        },
+        {
+          "name": "dispute",
+          "optional": true
+        },
+        {
+          "name": "escrow_token_account",
+          "writable": true
+        },
+        {
+          "name": "provider_token_account",
+          "writable": true
+        },
+        {
+          "name": "fee_token_account",
+          "writable": true
+        },
+        {
+          "name": "treasury_token_account",
+          "writable": true
+        },
+        {
+          "name": "buyer_authority",
+          "signer": true
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        }
+      ],
+      "args": [
+        {
+          "name": "_work_order_id",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "register_organisation",
+      "docs": [
+        "1. Organisation registration (Stage 13 #1)."
+      ],
+      "discriminator": [
+        218,
+        107,
+        170,
+        72,
+        92,
+        63,
+        191,
+        24
+      ],
+      "accounts": [
+        {
+          "name": "platform"
+        },
+        {
+          "name": "organisation",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  111,
+                  114,
+                  103
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "buyer_authority"
+              },
+              {
+                "kind": "arg",
+                "path": "org_seed"
+              }
+            ]
+          }
+        },
+        {
+          "name": "treasury",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  114,
+                  101,
+                  97,
+                  115,
+                  117,
+                  114,
+                  121
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "organisation"
+              }
+            ]
+          }
+        },
+        {
+          "name": "buyer_authority",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "org_seed",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "revoke_mandate",
+      "docs": [
+        "4. Mandate revocation — immediate; in-flight orders settle out (Stage 13 #4)."
+      ],
+      "discriminator": [
+        252,
+        97,
+        140,
+        119,
+        67,
+        43,
+        177,
+        108
+      ],
+      "accounts": [
+        {
+          "name": "mandate"
+        },
+        {
+          "name": "organisation",
+          "relations": [
+            "mandate"
+          ]
+        },
+        {
+          "name": "authority",
+          "signer": true,
+          "relations": [
+            "organisation"
+          ]
+        }
+      ],
+      "args": [
+        {
+          "name": "_mandate_id",
+          "type": "u64"
+        }
+      ]
+    }
+  ],
+  "accounts": [
+    {
+      "name": "Dispute",
+      "discriminator": [
+        36,
+        49,
+        241,
+        67,
+        40,
+        36,
+        241,
+        74
+      ]
+    },
+    {
+      "name": "Mandate",
+      "discriminator": [
+        113,
+        216,
+        98,
+        159,
+        185,
+        63,
+        55,
+        18
+      ]
+    },
+    {
+      "name": "Organisation",
+      "discriminator": [
+        100,
+        235,
+        183,
+        55,
+        240,
+        174,
+        86,
+        191
+      ]
+    },
+    {
+      "name": "Platform",
+      "discriminator": [
+        77,
+        92,
+        204,
+        58,
+        187,
+        98,
+        91,
+        12
+      ]
+    },
+    {
+      "name": "ProviderRecord",
+      "discriminator": [
+        137,
+        14,
+        127,
+        97,
+        57,
+        81,
+        55,
+        210
+      ]
+    },
+    {
+      "name": "WorkOrder",
+      "discriminator": [
+        67,
+        109,
+        86,
+        157,
+        94,
+        117,
+        205,
+        9
+      ]
+    }
+  ],
+  "events": [
+    {
+      "name": "DisputeOpened",
+      "discriminator": [
+        239,
+        222,
+        102,
+        235,
+        193,
+        85,
+        1,
+        214
+      ]
+    },
+    {
+      "name": "EscrowFunded",
+      "discriminator": [
+        228,
+        243,
+        166,
+        74,
+        22,
+        167,
+        157,
+        244
+      ]
+    },
+    {
+      "name": "EvidenceCommitted",
+      "discriminator": [
+        173,
+        187,
+        101,
+        39,
+        38,
+        229,
+        18,
+        150
+      ]
+    },
+    {
+      "name": "MandateCreated",
+      "discriminator": [
+        140,
+        30,
+        209,
+        254,
+        5,
+        128,
+        147,
+        113
+      ]
+    },
+    {
+      "name": "MandateRevoked",
+      "discriminator": [
+        228,
+        111,
+        181,
+        60,
+        204,
+        58,
+        131,
+        28
+      ]
+    },
+    {
+      "name": "OrganisationRegistered",
+      "discriminator": [
+        30,
+        59,
+        17,
+        105,
+        143,
+        141,
+        118,
+        147
+      ]
+    },
+    {
+      "name": "PlatformInitialized",
+      "discriminator": [
+        16,
+        222,
+        212,
+        5,
+        213,
+        140,
+        112,
+        162
+      ]
+    },
+    {
+      "name": "ProviderAccepted",
+      "discriminator": [
+        219,
+        243,
+        54,
+        216,
+        209,
+        127,
+        255,
+        250
+      ]
+    },
+    {
+      "name": "Refunded",
+      "discriminator": [
+        35,
+        103,
+        149,
+        246,
+        196,
+        123,
+        221,
+        99
+      ]
+    },
+    {
+      "name": "Released",
+      "discriminator": [
+        232,
+        229,
+        255,
+        136,
+        101,
+        189,
+        15,
+        220
+      ]
+    },
+    {
+      "name": "TreasuryFunded",
+      "discriminator": [
+        172,
+        66,
+        241,
+        101,
+        216,
+        219,
+        147,
+        130
+      ]
+    },
+    {
+      "name": "WorkOrderCreated",
+      "discriminator": [
+        233,
+        232,
+        121,
+        87,
+        215,
+        227,
+        107,
+        69
+      ]
+    }
+  ],
+  "errors": [
+    {
+      "code": 6000,
+      "name": "ZeroAmount",
+      "msg": "Amount must be > 0"
+    },
+    {
+      "code": 6001,
+      "name": "Overflow",
+      "msg": "Overflow in checked arithmetic"
+    },
+    {
+      "code": 6002,
+      "name": "WrongMint",
+      "msg": "Token mint is not the canonical USDC mint"
+    },
+    {
+      "code": 6003,
+      "name": "LimitsDisordered",
+      "msg": "Limit configuration disordered"
+    },
+    {
+      "code": 6004,
+      "name": "MandateExpired",
+      "msg": "Mandate already expired"
+    },
+    {
+      "code": 6005,
+      "name": "MandateRevoked",
+      "msg": "Mandate is revoked"
+    },
+    {
+      "code": 6006,
+      "name": "AlreadyRevoked",
+      "msg": "Mandate was already revoked"
+    },
+    {
+      "code": 6007,
+      "name": "PerPurchaseLimitExceeded",
+      "msg": "Amount exceeds per-purchase limit"
+    },
+    {
+      "code": 6008,
+      "name": "AggregateBudgetExceeded",
+      "msg": "Amount exceeds aggregate budget"
+    },
+    {
+      "code": 6009,
+      "name": "ApprovalRequired",
+      "msg": "Buyer approval required above threshold"
+    },
+    {
+      "code": 6010,
+      "name": "DeadlineInPast",
+      "msg": "Delivery deadline in the past"
+    },
+    {
+      "code": 6011,
+      "name": "InvalidState",
+      "msg": "Invalid state for this operation"
+    },
+    {
+      "code": 6012,
+      "name": "AlreadySettled",
+      "msg": "Already settled (one-time settlement enforced)"
+    },
+    {
+      "code": 6013,
+      "name": "UnauthorizedProvider",
+      "msg": "Unauthorized provider"
+    },
+    {
+      "code": 6014,
+      "name": "Unauthorized",
+      "msg": "Unauthorized"
+    },
+    {
+      "code": 6015,
+      "name": "FeeTooHigh",
+      "msg": "Fee exceeds maximum basis points"
+    },
+    {
+      "code": 6016,
+      "name": "RefundRequiresDisputeOrDeadline",
+      "msg": "Refund requires an open dispute or a passed deadline"
+    },
+    {
+      "code": 6017,
+      "name": "NetZero",
+      "msg": "Net amount after fee must be > 0"
+    }
+  ],
+  "types": [
+    {
+      "name": "Dispute",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "work_order",
+            "type": "pubkey"
+          },
+          {
+            "name": "reason_hash",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "opened_by",
+            "type": "pubkey"
+          },
+          {
+            "name": "resolved",
+            "type": "bool"
+          }
+        ]
+      }
+    },
+    {
+      "name": "DisputeOpened",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "work_order",
+            "type": "pubkey"
+          },
+          {
+            "name": "reason_hash",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "EscrowFunded",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "work_order",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "EvidenceCommitted",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "work_order",
+            "type": "pubkey"
+          },
+          {
+            "name": "evidence_hash",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "version",
+            "type": "u32"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Mandate",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "organisation",
+            "type": "pubkey"
+          },
+          {
+            "name": "mandate_id",
+            "type": "u64"
+          },
+          {
+            "name": "agent_authority",
+            "type": "pubkey"
+          },
+          {
+            "name": "per_purchase_limit",
+            "type": "u64"
+          },
+          {
+            "name": "daily_limit",
+            "type": "u64"
+          },
+          {
+            "name": "aggregate_budget",
+            "type": "u64"
+          },
+          {
+            "name": "committed_total",
+            "type": "u64"
+          },
+          {
+            "name": "approval_threshold",
+            "type": {
+              "option": "u64"
+            }
+          },
+          {
+            "name": "expires_at",
+            "type": "i64"
+          },
+          {
+            "name": "revoked",
+            "type": "bool"
+          }
+        ]
+      }
+    },
+    {
+      "name": "MandateCreated",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "mandate_id",
+            "type": "u64"
+          },
+          {
+            "name": "agent",
+            "type": "pubkey"
+          },
+          {
+            "name": "aggregate_budget",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "MandateRevoked",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "mandate",
+            "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Organisation",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "platform",
+            "type": "pubkey"
+          },
+          {
+            "name": "authority",
+            "type": "pubkey"
+          },
+          {
+            "name": "org_seed",
+            "type": "u64"
+          },
+          {
+            "name": "mandate_nonce",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "OrganisationRegistered",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "org_seed",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Platform",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "authority",
+            "type": "pubkey"
+          },
+          {
+            "name": "usdc_mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "platform_id",
+            "type": "u64"
+          },
+          {
+            "name": "work_order_nonce",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "PlatformInitialized",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "platform_id",
+            "type": "u64"
+          },
+          {
+            "name": "usdc_mint",
+            "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ProviderAccepted",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "work_order",
+            "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ProviderRecord",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "authority",
+            "type": "pubkey"
+          },
+          {
+            "name": "approved",
+            "type": "bool"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Refunded",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "work_order",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Released",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "work_order",
+            "type": "pubkey"
+          },
+          {
+            "name": "gross",
+            "type": "u64"
+          },
+          {
+            "name": "fee",
+            "type": "u64"
+          },
+          {
+            "name": "net",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "TreasuryFunded",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "org",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "WorkOrder",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "mandate",
+            "type": "pubkey"
+          },
+          {
+            "name": "work_order_id",
+            "type": "u64"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "terms_hash",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "evidence_hash",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "evidence_version",
+            "type": "u32"
+          },
+          {
+            "name": "delivery_deadline",
+            "type": "i64"
+          },
+          {
+            "name": "state",
+            "type": {
+              "defined": {
+                "name": "WorkOrderState"
+              }
+            }
+          },
+          {
+            "name": "released",
+            "type": "bool"
+          },
+          {
+            "name": "refunded",
+            "type": "bool"
+          }
+        ]
+      }
+    },
+    {
+      "name": "WorkOrderCreated",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "work_order_id",
+            "type": "u64"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "terms_hash",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "WorkOrderState",
+      "type": {
+        "kind": "enum",
+        "variants": [
+          {
+            "name": "Created"
+          },
+          {
+            "name": "Funded"
+          },
+          {
+            "name": "Accepted"
+          },
+          {
+            "name": "Delivered"
+          },
+          {
+            "name": "Released"
+          },
+          {
+            "name": "Refunded"
+          },
+          {
+            "name": "Disputed"
+          }
+        ]
+      }
+    }
+  ]
+}
