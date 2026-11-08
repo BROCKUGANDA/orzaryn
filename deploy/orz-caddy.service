@@ -1,0 +1,24 @@
+# /etc/systemd/system/orz-caddy.service
+# Install:  sudo cp deploy/orz-caddy.service /etc/systemd/system/ && sudo systemctl daemon-reload
+# Enable:   sudo systemctl enable --now orz-caddy
+# Logs:     journalctl -u orz-caddy -f
+
+[Unit]
+Description=ORZARYN Caddy edge — TLS termination and reverse proxy for orzaryn.svalley.tech
+After=network-online.target orzaryn.service
+Wants=network-online.target
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=root
+Group=root
+ExecStart=/usr/bin/caddy run --config /etc/caddy/orzaryn/Caddyfile --adapter caddyfile
+ExecReload=/usr/bin/caddy reload --config /etc/caddy/orzaryn/Caddyfile
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

@@ -1,54 +1,40 @@
-# Caddy — ORZARYN
-# Prod: orzaryn.svalley.tech  (VPS: /etc/caddy/Caddyfile)
-# Sandbox dev gateway keeps the :81 split-port handler (XTransformPort).
+# Caddy — ORZARYN edge for orzaryn.svalley.tech
+# Deployed at /etc/caddy/orzaryn/Caddyfile on the VPS.
+#
+# The VPS runs an nginx edge router (docker: edge-router-router-1) that does
+# pure L4 forwarding: :443 → SNI lookup in /home/ubuntu/edge/nginx/edge.d/*.sni.map
+# (orzaryn.svalley.tech → 127.0.0.1:8447) and :80 → Host lookup in *.host.map
+# (orzaryn.svalley.tech → 127.0.0.1:8084).
+#
+# This Caddy terminates TLS and reverse-proxies to the Next.js standalone
+# server on 127.0.0.1:3010 (systemd: orzaryn.service). Caddy must NOT bind
+# :80/:443 — auto_https is off and http/https ports are set explicitly,
+# because its own ACME HTTP-01 challenge arrives via :8084 (Host forwarding)
+# and TLS-ALPN-01 arrives via :8447.
+{
+	http_port 8084
+	https_port 8447
+	auto_https off
+}
 
-orzaryn.svalley.tech {
-	encode gzip
-	log {
-		output file /var/log/caddy/orzaryn.log format json
-	}
-
-	header {
-		Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
-		X-Content-Type-Options "nosniff"
-		X-Frame-Options "SAMEORIGIN"
-		Referrer-Policy "strict-origin-when-cross-origin"
-		-Server
-	}
-
-	reverse_proxy 127.0.0.1:3000 {
+orzaryn.svalley.tech:8084 {
+	reverse_proxy 127.0.0.1:3010 {
 		header_up Host {host}
-		header_up X-Forwarded-For {remote_host}
-		header_up X-Forwarded-Proto {scheme}
 		header_up X-Real-IP {remote_host}
 	}
 }
 
-www.orzaryn.svalley.tech {
+orzaryn.svalley.tech:8447 {
+	reverse_proxy 127.0.0.1:3010 {
+		header_up Host {host}
+		header_up X-Real-IP {remote_host}
+	}
+}
+
+www.orzaryn.svalley.tech:8084 {
 	redir https://orzaryn.svalley.tech{uri} permanent
 }
 
-# ── Sandbox dev gateway (single-port sandbox uses :81 + XTransformPort) ──
-:81 {
-	@transform_port_query {
-		query XTransformPort=*
-	}
-
-	handle @transform_port_query {
-		reverse_proxy localhost:{query.XTransformPort} {
-			header_up Host {host}
-			header_up X-Forwarded-For {remote_host}
-			header_up X-Forwarded-Proto {scheme}
-			header_up X-Real-IP {remote_host}
-		}
-	}
-
-	handle {
-		reverse_proxy localhost:3000 {
-			header_up Host {host}
-			header_up X-Forwarded-For {remote_host}
-			header_up X-Forwarded-Proto {scheme}
-			header_up X-Real-IP {remote_host}
-		}
-	}
+www.orzaryn.svalley.tech:8447 {
+	redir https://orzaryn.svalley.tech{uri} permanent
 }

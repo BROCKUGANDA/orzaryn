@@ -51,18 +51,20 @@ jobs:
             --exclude='.env' --exclude='db/*.db' --exclude='*.log' \
             --exclude='*.tgz' \
             -e "ssh -i ~/.ssh/vps -p ${{ secrets.VPS_PORT }}" \
-            ./ "${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}:/home/ubuntu/orzaryn/"
+            ./ "${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}:/home/ubuntu/orz_deploy/"
 
       - name: Activate on VPS
         run: |
           ssh -i ~/.ssh/vps -p "${{ secrets.VPS_PORT }}" \
             "${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}" \
             "set -e
-             cd /home/ubuntu/orzaryn
+             cd /home/ubuntu/orz_deploy
              ~/.bun/bin/bun install
-             ~/.bun/bin/bunx prisma db push
+             ./node_modules/.bin/prisma db push
              ~/.bun/bin/bun run build
-             sudo systemctl restart orzaryn.service"
+             sudo systemctl restart orzaryn.service
+             sudo cp Caddyfile /etc/caddy/orzaryn/Caddyfile
+             sudo systemctl reload orz-caddy.service"
 
       - name: Health gate (https://orzaryn.svalley.tech/api/health)
         run: |
