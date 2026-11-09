@@ -2,7 +2,7 @@
 // Exercises the REAL delivery path: HTTP subscriber over loopback, HMAC
 // signature verification, retry/backoff, dead-lettering, and the
 // escrow_confirmed → SettlementReceipt.confirmedAt webhook handler.
-process.env.DATABASE_URL = "file:" + process.cwd() + "/db/custom.db";
+process.env.DATABASE_URL ??= "postgresql://postgres@localhost:5432/orzaryn";
 process.env.EVENT_WEBHOOK_SECRET = "test-outbox-secret-0123456789abcdef";
 
 import { describe, it, expect, afterAll } from "bun:test";

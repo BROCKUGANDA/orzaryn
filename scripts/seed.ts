@@ -1,7 +1,7 @@
 // ORZARYN — staging seed (DEMO data only; never real financial data).
 // Run: bun scripts/seed.ts
 // Prints generated credentials ONCE. All records are labelled DEMO.
-process.env.DATABASE_URL = "file:" + process.cwd() + "/db/custom.db";
+process.env.DATABASE_URL ??= "postgresql://postgres@localhost:5432/orzaryn";
 
 import { PrismaClient } from "@prisma/client";
 import { scryptSync, randomBytes, createHash } from "node:crypto";

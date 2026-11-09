@@ -292,6 +292,15 @@ pub mod orzaryn_escrow {
         Ok(())
     }
 
+    /// Provider registration — org authority approves a provider wallet for work orders.
+    pub fn register_provider(ctx: Context<RegisterProvider>, approved: bool) -> Result<()> {
+        let r = &mut ctx.accounts.provider_record;
+        r.authority = ctx.accounts.provider_authority_info.key();
+        r.approved = approved;
+        emit!(ProviderRegistered { provider: r.authority, approved });
+        Ok(())
+    }
+
     /// 12. Dispute — freezes settlement until resolve/refund path (Stage 13 #12).
     pub fn open_dispute(ctx: Context<OpenDispute>, _work_order_id: u64, reason_hash: [u8; 32]) -> Result<()> {
         let w = &mut ctx.accounts.work_order;
@@ -557,6 +566,19 @@ pub struct OpenDispute<'info> {
     pub system_program: Program<'info, System>,
 }
 
+#[derive(Accounts)]
+pub struct RegisterProvider<'info> {
+    /// CHECK: any PDA or keypair can be the record; caller must be org authority
+    pub organisation: Account<'info, Organisation>,
+    #[account(init, payer = authority, space = 8 + 32 + 1, seeds = [b"provider", provider_authority_info.key().as_ref()], bump)]
+    pub provider_record: Account<'info, ProviderRecord>,
+    /// CHECK: the provider wallet being registered
+    pub provider_authority_info: AccountInfo<'info>,
+    #[account(mut, constraint = authority.key() == organisation.authority @ OrzError::Unauthorized)]
+    pub authority: Signer<'info>,
+    pub system_program: Program<'info, System>,
+}
+
 // ── Events ───────────────────────────────────────────────────────────────────
 
 #[event]
@@ -581,6 +603,8 @@ pub struct EvidenceCommitted { pub work_order: Pubkey, pub evidence_hash: [u8; 3
 pub struct Released { pub work_order: Pubkey, pub gross: u64, pub fee: u64, pub net: u64 }
 #[event]
 pub struct Refunded { pub work_order: Pubkey, pub amount: u64 }
+#[event]
+pub struct ProviderRegistered { pub provider: Pubkey, pub approved: bool }
 #[event]
 pub struct DisputeOpened { pub work_order: Pubkey, pub reason_hash: [u8; 32] }
 

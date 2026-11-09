@@ -80,3 +80,28 @@ validator + `anchor test --skip-local-validator --skip-build --skip-deploy`
 - [ ] Devnet deploy (authorised) + smoke test with testnet USDC
 - [ ] Independent security review of this program
 - [ ] Written principal authorisation for mainnet (never assumed)
+
+
+## Behavioural suite (Gate G2 — 2026-11-07)
+
+- `tests/behaviour.ts` (Anchor TS client) + `tests/run-behaviour.sh` + `package.json` (`@coral-xyz/anchor`, `@solana/spl-token`, `@solana/web3.js`):
+  happy path (init → org → fund treasury → mandate → provider → work order → escrow → accept → evidence → release 100bps, net 990k / fee 10k asserts)
+  plus negatives: per-purchase limit, above-threshold without buyer signer, double fund, fee >1500bps, double release, refund-after-release.
+  Also fixes the missing `register_provider` instruction (org-authority approval, ProviderRecord PDA) + IDL entry.
+- SBF rebuild: `cargo-build-sbf` (solana platform-tools v1.57, rustc 1.95) → `target/deploy/orzaryn_escrow.so` (351,720 bytes, fresh with `register_provider`).
+  `cargo check` clean (21 warnings only). `anchor idl build` fails on this host (`serde_core private.rs` OUT_DIR path bug + `Not in a program directory` layout quirk); IDL entry added programmatically with sha256("global:register_provider") discriminator.
+- **Localnet execution BLOCKED on this Windows host:** both `solana-test-validator` 4.3.2 and 3.1.14 fail at genesis unarchive
+  (`IO error: Access is denied` extracting `genesis.tar.bz2`) and `agave-validator` fails opening RocksDB
+  (`LogFile \\?\D:\olz\rocksdb/LOG: invalid path` — mixed-slash bug), even with pre-extracted ledger. WSL Ubuntu is broken (read-only mount, no bash).
+  Previous smoke (`tests/smoke.sh TEST_EXIT:0`) passed on WSL 2026-11-07 per BUILD_STATUS; the TS suite is ready to run on a working Linux/WSL toolchain.
+  G2 remains BLOCKED until the suite runs green + independent audit. No deployment attempted.
+
+
+## Docker workaround (2026-11-07 — verified healthy, deploy blocked by version mismatch)
+
+- Started **Docker Desktop** and ran `solanalabs/solana:v1.18.26` validator: healthy, `getHealth → ok`, producing slots. This proves the Linux validator path works (Windows RocksDB/unarchive bugs avoided).
+- **Remaining blocker:** the SBF `.so` built with platform-tools **v1.57 / Agave 4.4** is rejected by the Docker validator **1.18.26 (Oct 2024)**:
+  `solana program deploy /prog/orzaryn_escrow.so → ELF error: Offset or value is out of bounds` (both `--bpf-program` genesis injection entrypoint and `solana program deploy/write-buffer` fail with the same ELF error).
+  `solanalabs/solana` Docker tags end at **v1.18.26** — there is no current Agave 4.x Docker image on Docker Hub.
+- **Options:** (a) rebuild the program with platform-tools matching 1.18 (needs older toolchain fetch; `anchor` is pinned 0.30.1/0.30.2), or (b) run a custom Linux Agave 4.4 validator via `agave-install` in a fresh Docker build, or (c) fix the Windows Agave RocksDB `D:\olz\rocksdb/LOG` path bug upstream and reuse the Windows 4.3.2 validator. The TS behavioural suite (`tests/behaviour.ts`) is unchanged — it only needs any healthy compatible validator at `http://127.0.0.1:8899` with the program genesis-deployed.
+- G2 remains **BLOCKED** on a compatible validator; the Docker health probe (`{"result":"ok"}`) is the evidence that a validator *can* run, not that the escrow program has been exercised.

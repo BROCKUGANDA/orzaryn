@@ -6,7 +6,7 @@ export type ViewKey =
   | "home" | "auth" | "onboarding" | "dashboard" | "agents" | "mandates"
   | "providers" | "quotes" | "purchase" | "approvals" | "workorders"
   | "workorder-detail" | "settlements" | "disputes" | "treasury"
-  | "reports" | "developers" | "admin";
+  | "reports" | "developers" | "admin" | "escrow" | "simulator" | "reconciliation" | "trust";
 
 export interface SessionUser {
   id: string;

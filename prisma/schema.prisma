@@ -1,4 +1,4 @@
-// ORZARYN — domain schema (Prisma + SQLite; portable to Postgres per ADR-005)
+// ORZARYN — domain schema (Prisma + PostgreSQL prod / SQLite staging per ADR-005)
 // Money rule: ALL amounts are BigInt minor units (USDC = 6 decimals). No floats anywhere.
 
 generator client {
@@ -6,7 +6,7 @@ generator client {
 }
 
 datasource db {
-  provider = "sqlite"
+  provider = "postgresql"
   url      = env("DATABASE_URL")
 }
 
@@ -315,8 +315,26 @@ model WorkOrder {
   receipts     SettlementReceipt[]
   ledgerEntries LedgerEntry[]
   reservation  BudgetReservation?
+  milestones   Milestone[]
   @@index([orgId, state])
   @@index([providerId, state])
+}
+
+model Milestone {
+  id           String   @id @default(cuid())
+  workOrderId  String
+  workOrder    WorkOrder @relation(fields: [workOrderId], references: [id], onDelete: Cascade)
+  title        String
+  description  String?
+  amount       BigInt // minor units
+  sequence     Int      @default(1)
+  status       String   @default("PENDING") // PENDING | SUBMITTED | ACCEPTED | RELEASED | REJECTED
+  evidenceLink String?  // URI or storage path submitted as proof
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  releasedAt   DateTime?
+  @@unique([workOrderId, sequence])
+  @@index([workOrderId, status])
 }
 
 model WorkOrderEvent {

@@ -1,7 +1,7 @@
 // ORZARYN — integration tests (Stage 21): policy decisions, atomic reservation
 // race, state machine guards. Runs against the staging database with clearly
 // labelled DEMO-TEST records, cleaned up afterwards.
-process.env.DATABASE_URL = "file:" + process.cwd() + "/db/custom.db";
+process.env.DATABASE_URL ??= "postgresql://postgres@localhost:5432/orzaryn";
 
 import { describe, it, expect, afterAll } from "bun:test";
 import { PrismaClient } from "@prisma/client";

@@ -14,6 +14,7 @@ import { SectionHeader, Money, StateBadge, HashChip, LoadingState, EmptyState, E
 import { StatusTimeline, ReceiptPanel } from "@/components/orz/domain";
 import { orzFetch, OrzApiError } from "@/lib/client";
 import { useApp, hasPermission } from "@/lib/store";
+import { MilestonesPanel } from "@/components/views/workspace-views-4";
 
 // ── Marketplace (discovery + quotes) ─────────────────────────────────────────
 
@@ -442,6 +443,7 @@ export function WorkOrderDetailView({ publicId }: { publicId: string }) {
               </CardContent>
             </Card>
 
+            <MilestonesPanel publicId={publicId} />
             <Card>
               <CardContent className="p-4">
                 <h3 className="mb-3 font-semibold">Event timeline</h3>

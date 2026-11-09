@@ -19,6 +19,7 @@ export type ErrorCode =
   | "CHAIN_UNAVAILABLE"
   | "CHAIN_DEMO_MODE"
   | "PAUSED"
+  | "SETTLEMENT_SAFETY_FAILED"
   | "INTERNAL";
 
 const STATUS: Record<ErrorCode, number> = {
@@ -41,6 +42,7 @@ const STATUS: Record<ErrorCode, number> = {
   CHAIN_UNAVAILABLE: 503,
   CHAIN_DEMO_MODE: 409,
   PAUSED: 503,
+  SETTLEMENT_SAFETY_FAILED: 409,
   INTERNAL: 500,
 };
 

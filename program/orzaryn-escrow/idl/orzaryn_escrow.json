@@ -4,13 +4,13 @@
     "name": "orzaryn_escrow",
     "version": "0.1.0",
     "spec": "0.1.0",
-    "description": "ORZARYN escrow program — mandate-bounded work-order settlement (STAGING SOURCE, UNCOMPILED — see README)"
+    "description": "ORZARYN escrow program \u2014 mandate-bounded work-order settlement (STAGING SOURCE, UNCOMPILED \u2014 see README)"
   },
   "instructions": [
     {
       "name": "buyer_accept_and_release",
       "docs": [
-        "9. Buyer acceptance (Stage 13 #9) + 10. Release — ONE-TIME settlement (Stage 13 #10)."
+        "9. Buyer acceptance (Stage 13 #9) + 10. Release \u2014 ONE-TIME settlement (Stage 13 #10)."
       ],
       "discriminator": [
         125,
@@ -84,7 +84,7 @@
     {
       "name": "commit_evidence",
       "docs": [
-        "8. Delivery evidence commitment — hash only; content stays off-chain (Stage 13 #8)."
+        "8. Delivery evidence commitment \u2014 hash only; content stays off-chain (Stage 13 #8)."
       ],
       "discriminator": [
         91,
@@ -136,7 +136,7 @@
     {
       "name": "create_mandate",
       "docs": [
-        "3. Mandate creation — bounded spending authority for ONE agent (Stage 13 #3)."
+        "3. Mandate creation \u2014 bounded spending authority for ONE agent (Stage 13 #3)."
       ],
       "discriminator": [
         230,
@@ -229,7 +229,7 @@
     {
       "name": "create_work_order",
       "docs": [
-        "5. Work-order creation — agent signs WITHIN mandate bounds (Stage 13 #5).",
+        "5. Work-order creation \u2014 agent signs WITHIN mandate bounds (Stage 13 #5).",
         "Terms hash binds the immutable commercial terms; above-threshold amounts",
         "require the buyer authority as an additional signer."
       ],
@@ -293,14 +293,14 @@
         {
           "name": "agent_authority",
           "docs": [
-            "Agent authority — signs within mandate; the agent never gains escrow authority"
+            "Agent authority \u2014 signs within mandate; the agent never gains escrow authority"
           ],
           "signer": true
         },
         {
           "name": "buyer_authority",
           "docs": [
-            "Required signer when amount ≥ approval threshold"
+            "Required signer when amount \u2265 approval threshold"
           ],
           "signer": true,
           "optional": true
@@ -342,8 +342,8 @@
     {
       "name": "fund_escrow",
       "docs": [
-        "6. Escrow funding — treasury PDA moves `amount` into the work-order escrow",
-        "token account; state → Funded (Stage 13 #6)."
+        "6. Escrow funding \u2014 treasury PDA moves `amount` into the work-order escrow",
+        "token account; state \u2192 Funded (Stage 13 #6)."
       ],
       "discriminator": [
         155,
@@ -452,7 +452,7 @@
     {
       "name": "fund_treasury",
       "docs": [
-        "2. Treasury funding — buyer moves USDC into the org treasury PDA (Stage 13 #2)."
+        "2. Treasury funding \u2014 buyer moves USDC into the org treasury PDA (Stage 13 #2)."
       ],
       "discriminator": [
         71,
@@ -522,7 +522,7 @@
     {
       "name": "initialize_platform",
       "docs": [
-        "0. Platform registration — fixes the canonical USDC mint (Stage 13 #1)."
+        "0. Platform registration \u2014 fixes the canonical USDC mint (Stage 13 #1)."
       ],
       "discriminator": [
         119,
@@ -579,7 +579,7 @@
     {
       "name": "open_dispute",
       "docs": [
-        "12. Dispute — freezes settlement until resolve/refund path (Stage 13 #12)."
+        "12. Dispute \u2014 freezes settlement until resolve/refund path (Stage 13 #12)."
       ],
       "discriminator": [
         137,
@@ -654,7 +654,7 @@
     {
       "name": "provider_accept",
       "docs": [
-        "7. Provider acceptance — only the approved provider of record (Stage 13 #7)."
+        "7. Provider acceptance \u2014 only the approved provider of record (Stage 13 #7)."
       ],
       "discriminator": [
         56,
@@ -697,7 +697,7 @@
     {
       "name": "refund",
       "docs": [
-        "11. Refund — requires dispute record or passed deadline; ONE-TIME (Stage 13 #11)."
+        "11. Refund \u2014 requires dispute record or passed deadline; ONE-TIME (Stage 13 #11)."
       ],
       "discriminator": [
         2,
@@ -850,9 +850,52 @@
       ]
     },
     {
+      "name": "register_provider",
+      "docs": [
+        "Provider registration - org authority approves a provider wallet."
+      ],
+      "discriminator": [
+        254,
+        209,
+        54,
+        184,
+        46,
+        197,
+        109,
+        78
+      ],
+      "accounts": [
+        {
+          "name": "organisation"
+        },
+        {
+          "name": "provider_record",
+          "writable": true
+        },
+        {
+          "name": "provider_authority_info"
+        },
+        {
+          "name": "authority",
+          "signer": true,
+          "writable": true
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "approved",
+          "type": "bool"
+        }
+      ]
+    },
+    {
       "name": "revoke_mandate",
       "docs": [
-        "4. Mandate revocation — immediate; in-flight orders settle out (Stage 13 #4)."
+        "4. Mandate revocation \u2014 immediate; in-flight orders settle out (Stage 13 #4)."
       ],
       "discriminator": [
         252,
@@ -1125,6 +1168,29 @@
         227,
         107,
         69
+      ]
+    },
+    {
+      "name": "ProviderRegistered",
+      "discriminator": [
+        38,
+        209,
+        137,
+        78,
+        185,
+        19,
+        147,
+        14
+      ],
+      "fields": [
+        {
+          "name": "provider",
+          "type": "publicKey"
+        },
+        {
+          "name": "approved",
+          "type": "bool"
+        }
       ]
     }
   ],
@@ -1682,6 +1748,22 @@
           },
           {
             "name": "Disputed"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ProviderRegistered",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "provider",
+            "type": "pubkey"
+          },
+          {
+            "name": "approved",
+            "type": "bool"
           }
         ]
       }

@@ -14,6 +14,7 @@ import { HomeView, AuthView, OnboardingView } from "@/components/views/public-vi
 import { DashboardView, AgentsView, MandatesView, ProvidersView } from "@/components/views/workspace-views-1";
 import { QuotesView, PurchaseView, ApprovalsView, WorkOrdersView, WorkOrderDetailView } from "@/components/views/workspace-views-2";
 import { SettlementsView, DisputesView, TreasuryView, ReportsView, DevelopersView, AdminView } from "@/components/views/workspace-views-3";
+import { EscrowView, SimulatorView, ReconciliationView, TrustView } from "@/components/views/workspace-views-4";
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false } },
@@ -31,6 +32,10 @@ const NAV: { key: ViewKey; label: string; permission?: string }[] = [
   { key: "settlements", label: "Settlements" },
   { key: "disputes", label: "Disputes" },
   { key: "treasury", label: "Treasury" },
+  { key: "escrow", label: "Escrow" },
+  { key: "simulator", label: "Simulator" },
+  { key: "reconciliation", label: "Reconcile" },
+  { key: "trust", label: "Trust" },
   { key: "reports", label: "Reports" },
   { key: "developers", label: "Developers" },
   { key: "admin", label: "Admin", permission: "org.manage" },
@@ -136,6 +141,10 @@ function CurrentView() {
     case "settlements": rendered = <SettlementsView />; break;
     case "disputes": rendered = <DisputesView />; break;
     case "treasury": rendered = <TreasuryView />; break;
+    case "escrow": rendered = <EscrowView />; break;
+    case "simulator": rendered = <SimulatorView />; break;
+    case "reconciliation": rendered = <ReconciliationView />; break;
+    case "trust": rendered = <TrustView />; break;
     case "reports": rendered = <ReportsView />; break;
     case "developers": rendered = <DevelopersView />; break;
     case "admin": rendered = <AdminView />; break;

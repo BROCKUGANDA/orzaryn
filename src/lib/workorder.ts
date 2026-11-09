@@ -13,6 +13,7 @@ import { getChainProvider } from "./chain/alchemy-solana";
 import { env } from "./env";
 import { woPublicId, receiptPublicId, disputePublicId } from "./ids";
 import { formatFromMinor } from "./money";
+import { assertSettlementSafety } from "./settlement-safety";
 
 const log = logger("workorder");
 
@@ -335,6 +336,8 @@ export async function transitionWorkOrder(opts: {
       return updated;
     }
     case "fund": {
+      // Settlement Safety Engine — 13 checks before any chain touch
+      await assertSettlementSafety({ workOrderId: wo.id, action: "fund" });
       // escrow movement: treasury → escrow (chain submission or honest DEMO mark)
       const provider = await db.provider.findUnique({ where: { id: wo.providerId } });
       const treasury = await db.treasuryAccount.findFirst({ where: { orgId: wo.orgId, asset: wo.asset } });
@@ -403,6 +406,8 @@ export async function transitionWorkOrder(opts: {
       return updated;
     }
     case "review_accept": {
+      // Settlement Safety Engine — 13 checks before any chain touch
+      await assertSettlementSafety({ workOrderId: wo.id, action: "release" });
       const inv = await escrowInvariant(wo.id);
       if (!inv.balanced) throw new AppError("CONFLICT", "Escrow invariant violated; settlement blocked");
       // one-time settlement guard: only if still escrowed
@@ -499,6 +504,8 @@ export async function transitionWorkOrder(opts: {
       return updated;
     }
     case "refund": {
+      // Settlement Safety Engine — 13 checks before any chain touch
+      await assertSettlementSafety({ workOrderId: wo.id, action: "refund" });
       const guard = await db.workOrder.updateMany({
         where: { id: wo.id, fundingStatus: "ESCROWED" },
         data: { fundingStatus: "REFUNDED" },

@@ -18,20 +18,52 @@ export const GET = api(async () => {
     where: { orgId: p.orgId },
     include: { transactions: { orderBy: { createdAt: "desc" }, take: 50 } },
   });
-  const escrowed = await db.workOrder.aggregate({
-    _sum: { amount: true },
+  const escrowedAgg = await db.workOrder.aggregate({
+    _sum: { amount: true }, _count: true,
     where: { orgId: p.orgId, fundingStatus: "ESCROWED" },
   });
-  const pending = await db.workOrder.aggregate({
-    _sum: { amount: true },
+  const pendingAgg = await db.workOrder.aggregate({
+    _sum: { amount: true }, _count: true,
     where: { orgId: p.orgId, state: { in: ["PENDING_APPROVAL", "APPROVED"] } },
   });
+  const settledAgg = await db.workOrder.aggregate({
+    _sum: { amount: true }, _count: true,
+    where: { orgId: p.orgId, settlementState: "SETTLED" },
+  });
+  const disputedAgg = await db.workOrder.aggregate({
+    _sum: { amount: true }, _count: true,
+    where: { orgId: p.orgId, state: "DISPUTED" },
+  });
+  const reserved = await db.budgetReservation.aggregate({
+    _sum: { amount: true },
+    where: { mandate: { orgId: p.orgId }, status: "RESERVED" },
+  });
+  const available = accounts.reduce((a, t) => a + t.trackBalance, 0n);
+  const reservedAmount = (reserved._sum.amount ?? 0n) as bigint;
+  const escrowedAmt = (escrowedAgg._sum.amount ?? 0n) as bigint;
+  const pendingAmt = (pendingAgg._sum.amount ?? 0n) as bigint;
+  const settledAmt = (settledAgg._sum.amount ?? 0n) as bigint;
+  const disputedAmt = (disputedAgg._sum.amount ?? 0n) as bigint;
+  const exposure = escrowedAmt + disputedAmt;
   return ok({
     accounts,
     totals: {
-      treasury: accounts.reduce((a, t) => a + t.trackBalance, 0n),
-      escrowed: (escrowed._sum.amount ?? 0n),
-      pending: (pending._sum.amount ?? 0n),
+      treasury: available,
+      escrowed: escrowedAmt,
+      pending: pendingAmt,
+    },
+    intelligence: {
+      available,
+      reserved: reservedAmount,
+      pending: pendingAmt,
+      escrowed: escrowedAmt,
+      settled: settledAmt,
+      disputed: disputedAmt,
+      exposure,
+      escrowedCount: escrowedAgg._count,
+      pendingCount: pendingAgg._count,
+      settledCount: settledAgg._count,
+      disputedCount: disputedAgg._count,
     },
   });
 });

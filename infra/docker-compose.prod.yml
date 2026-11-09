@@ -1,0 +1,34 @@
+# ORZARYN production topology — modular, not microservices-for-fashion.
+# Next.js stays the single app; Postgres is authoritative, Redis only cache/limit,
+# workers are independent processes sharing the same DB + outbox.
+services:
+  app:
+    build: { context: .., dockerfile: Dockerfile.prod }
+    env_file: ../.env.prod
+    depends_on: [postgres, redis]
+    deploy: { replicas: 2 }
+    healthcheck: { test: ["CMD","wget","-qO-","http://127.0.0.1:3000/api/health"], interval: 30s, timeout: 5s, retries: 3 }
+  worker:
+    build: { context: .., dockerfile: Dockerfile.prod }
+    command: ["bun","scripts/worker.ts"]
+    env_file: ../.env.prod
+    depends_on: [postgres, redis]
+    deploy: { replicas: 2 }
+  reconcile-worker:
+    build: { context: .., dockerfile: Dockerfile.prod }
+    command: ["bun","scripts/worker.ts","--reconcile"]
+    env_file: ../.env.prod
+    depends_on: [postgres]
+  postgres:
+    image: postgres:16-alpine
+    environment: { POSTGRES_DB: orzaryn, POSTGRES_USER: orzaryn, POSTGRES_PASSWORD_FILE: /run/secrets/pgpass }
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    secrets: [pgpass]
+    healthcheck: { test: ["CMD-SHELL","pg_isready -U orzaryn"], interval: 10s, timeout: 5s, retries: 5 }
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server","--appendonly","yes","--maxmemory-policy","volatile-lru"]
+    volumes: ["redisdata:/data"]
+    healthcheck: { test: ["CMD","redis-cli","ping"], interval: 10s, timeout: 3s, retries: 5 }
+volumes: { pgdata: {}, redisdata: {} }
+secrets: { pgpass: { external: true } }
