@@ -21,7 +21,12 @@ export function HomeView() {
       <header className="flex items-center justify-between px-6 py-4">
         <LogoHorizontal size={26} />
         <nav aria-label="Primary" className="flex gap-2">
-          <Button variant="ghost" onClick={() => setView("auth")}>Sign in</Button>
+          {/* Phone widths: logo + two buttons measured 359px in a 320px row.
+              Sign in duplicates Enter console (same auth view), so it returns
+              from 420px up. */}
+          <span className="hidden min-[420px]:inline-flex">
+            <Button variant="ghost" onClick={() => setView("auth")}>Sign in</Button>
+          </span>
           <Button onClick={() => setView("auth")}>Enter console</Button>
         </nav>
       </header>
