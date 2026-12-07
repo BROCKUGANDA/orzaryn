@@ -32,7 +32,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          APP="/home/ubuntu/orzaryn"
+          APP="/mnt/data/orz_deploy"
           test -f "$APP/.env" || { echo "✗ $APP/.env missing on this host"; exit 1; }
           # .env and the SQLite database live outside git and must survive deploys.
           rsync -a --delete \
@@ -43,7 +43,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          APP="/home/ubuntu/orzaryn"
+          APP="/mnt/data/orz_deploy"
           cd "$APP"
           BUN="$(command -v bun || echo "$HOME/.bun/bin/bun")"
           "$BUN" install
