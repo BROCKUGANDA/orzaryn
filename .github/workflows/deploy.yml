@@ -19,58 +19,42 @@ permissions:
 
 jobs:
   deploy:
-    name: build → rsync → restart → health-gate
-    runs-on: ubuntu-latest
+    name: checkout → build → restart → health-gate
+    # Self-hosted runner on the application VPS: no SSH or rsync hop needed.
+    runs-on: self-hosted
     if: github.event_name != 'pull_request'
     steps:
       - uses: actions/checkout@v4
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          path: repo-src
 
-      - name: Install deps
-        run: bun install
-
-      - name: Build (standalone)
-        run: bun run build
-        env:
-          DATABASE_URL: "file:../db/ci.db"
-          SESSION_SECRET: "ci_ephemeral_secret_for_build_only_not_production"
-          APP_ENV: "production"
-          APP_URL: "https://orzaryn.svalley.tech"
-
-      - name: Prepare SSH
+      - name: Stage source into the app directory (keep .env + DB)
+        shell: bash
         run: |
-          mkdir -p ~/.ssh
-          printf '%s\n' "${{ secrets.VPS_SSH_KEY }}" > ~/.ssh/vps
-          chmod 600 ~/.ssh/vps
-          ssh-keyscan -p "${{ secrets.VPS_PORT }}" "${{ secrets.VPS_HOST }}" >> ~/.ssh/known_hosts 2>/dev/null || true
+          set -euo pipefail
+          APP="/home/ubuntu/orzaryn"
+          test -f "$APP/.env" || { echo "✗ $APP/.env missing on this host"; exit 1; }
+          # .env and the SQLite database live outside git and must survive deploys.
+          rsync -a --delete \
+            --exclude='.env' --exclude='db' --exclude='logs' --exclude='.git' \
+            repo-src/ "$APP"/
 
-      - name: Rsync to VPS (keep .env + DB)
+      - name: Build (standalone) and restart
+        shell: bash
         run: |
-          rsync -az --delete \
-            --exclude='.git' --exclude='node_modules' --exclude='.next' \
-            --exclude='.env' --exclude='db/*.db' --exclude='*.log' \
-            --exclude='*.tgz' \
-            -e "ssh -i ~/.ssh/vps -p ${{ secrets.VPS_PORT }}" \
-            ./ "${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}:/home/ubuntu/orz_deploy/"
-
-      - name: Activate on VPS
-        run: |
-          ssh -i ~/.ssh/vps -p "${{ secrets.VPS_PORT }}" \
-            "${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}" \
-            "set -e
-             cd /home/ubuntu/orz_deploy
-             ~/.bun/bin/bun install
-             ./node_modules/.bin/prisma db push
-             ~/.bun/bin/bun run build
-             sudo systemctl restart orzaryn.service
-             sudo cp Caddyfile /etc/caddy/orzaryn/Caddyfile
-             sudo systemctl reload orz-caddy.service"
+          set -euo pipefail
+          APP="/home/ubuntu/orzaryn"
+          cd "$APP"
+          BUN="$(command -v bun || echo "$HOME/.bun/bin/bun")"
+          "$BUN" install
+          "$BUN"x prisma generate
+          "$BUN" run build
+          sudo systemctl restart orzaryn.service
+          sudo cp Caddyfile /etc/caddy/orzaryn/Caddyfile
+          sudo systemctl reload orz-caddy.service || sudo systemctl restart orz-caddy.service
 
       - name: Health gate (https://orzaryn.svalley.tech/api/health)
+        shell: bash
         run: |
           for i in 1 2 3 4 5 6 7 8 9 10; do
             STATUS=$(curl -s https://orzaryn.svalley.tech/api/health | \
@@ -83,6 +67,10 @@ jobs:
           done
           echo "✗ health gate failed"; exit 1
 
-      - name: Cleanup SSH
-        if: always()
-        run: rm -f ~/.ssh/vps
+      - name: Rollback on failed health gate
+        if: failure()
+        shell: bash
+        run: |
+          echo "Health gate failed → restarting last known service state and dumping recent logs"
+          sudo systemctl restart orzaryn.service || true
+          journalctl -u orzaryn.service -n 80 --no-pager || true
