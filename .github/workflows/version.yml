@@ -1,0 +1,58 @@
+name: Auto-version
+
+# Every push to main increments the patch version, tags it (vX.Y.Z) and
+# publishes a GitHub Release. Runs independently of Deploy so neither
+# workflow waits on the other.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: orzaryn-version
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  bump:
+    name: patch bump → tag → release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Bump patch version
+        id: bump
+        run: |
+          set -e
+          OLD=$(node -p "require('./package.json').version")
+          NEW=$(node -p "const [a,b,c]=require('./package.json').version.split('.').map(Number); a+'.'+b+'.'+(c+1)")
+          node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('package.json','utf8'));p.version='$NEW';fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\n')"
+          echo "old=$OLD" >> "$GITHUB_OUTPUT"
+          echo "new=$NEW" >> "$GITHUB_OUTPUT"
+          echo "tag=v$NEW" >> "$GITHUB_OUTPUT"
+          echo "Bumped $OLD → $NEW"
+
+      - name: Commit and tag
+        run: |
+          set -e
+          git config user.name "orzaryn-release-bot"
+          git config user.email "release-bot@users.noreply.github.com"
+          git add package.json
+          git commit -m "chore(release): v${{ steps.bump.outputs.new }} [skip ci]"
+          git tag "v${{ steps.bump.outputs.new }}"
+          git push origin HEAD:main
+          git push origin "v${{ steps.bump.outputs.new }}"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "v${{ steps.bump.outputs.new }}" \
+            --title "v${{ steps.bump.outputs.new }}" \
+            --generate-notes \
+            --target "${{ github.sha }}"

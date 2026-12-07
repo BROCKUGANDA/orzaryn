@@ -3,6 +3,10 @@ name: Deploy to VPS (orzaryn.svalley.tech)
 on:
   push:
     branches: [main]
+  # A version bump commit ([skip ci]) skips this deploy; after it, deploy the
+  # tagged release instead so the running build carries the released version.
+  release:
+    types: [published]
   workflow_dispatch:
 
 # Single-flight deploys — never overlap.
