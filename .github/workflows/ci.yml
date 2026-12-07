@@ -26,11 +26,13 @@ jobs:
       - name: Lint
         run: bun run lint
 
-      - name: Typecheck
-        run: bunx tsc --noEmit
-
+      # Prisma client types must exist before tsc: on a fresh runner
+      # @prisma/client has no generated models and every db.* access fails.
       - name: Prisma generate
         run: bunx prisma generate
+
+      - name: Typecheck
+        run: bunx tsc --noEmit
 
       - name: Build (standalone)
         run: bun run build
