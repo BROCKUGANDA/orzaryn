@@ -1,7 +1,7 @@
 // ORZARYN — accept an invitation (single-use token)
 import { api } from "@/lib/api";
 import { AppError, ok } from "@/lib/errors";
-import { requireUser, setActiveOrg } from "@/lib/auth";
+import { requireUser, setActiveOrg, invitationBelongsToUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
 import { sha256 } from "@/lib/crypto";
@@ -14,9 +14,14 @@ export const POST = api(async (ctx) => {
   if (!b.token) throw new AppError("VALIDATION_ERROR", "token required");
   const invitation = await db.invitation.findUnique({ where: { tokenHash: sha256(b.token) } });
   if (!invitation) throw new AppError("NOT_FOUND", "Invitation not found");
+  // The invitation is addressed to one email: the accepting user must own it.
+  // Otherwise a leaked token would let any signed-in account join the org.
+  const user = await db.user.findUnique({ where: { id: p.userId }, select: { email: true } });
+  if (!user || !invitationBelongsToUser(invitation, user)) {
+    throw new AppError("FORBIDDEN", "This invitation was issued to a different email address");
+  }
   if (invitation.status !== "PENDING") throw new AppError("CONFLICT", `Invitation is ${invitation.status}`);
   if (invitation.expiresAt.getTime() < Date.now()) throw new AppError("CONFLICT", "Invitation expired");
-
   const consumed = await db.invitation.updateMany({
     where: { id: invitation.id, status: "PENDING" },
     data: { status: "ACCEPTED", acceptedAt: new Date() },

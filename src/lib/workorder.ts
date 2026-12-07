@@ -117,6 +117,13 @@ export async function createWorkOrderFromQuote(input: CreateWorkOrderInput) {
   if (quote.status !== "ISSUED") throw new AppError("CONFLICT", `Quote is ${quote.status}; only ISSUED quotes can be accepted`);
   if (quote.expiresAt.getTime() < Date.now()) throw new AppError("QUOTE_EXPIRED", "Quote has expired");
 
+  // Terms integrity: the quote's stored terms must still hash to its published
+  // termsHash before any money is committed against it. A tampered or stale
+  // quote row must never be turned into a funded order.
+  if (sha256(quote.terms) !== quote.termsHash) {
+    throw new AppError("CONFLICT", "Quote terms do not match their published hash; request a new quote");
+  }
+
   // active mandate for this agent covering the quote asset/network
   const mandate = await db.mandate.findFirst({
     where: { agentId: input.agentId, status: "ACTIVE", validUntil: { gt: new Date() } },

@@ -10,6 +10,9 @@ import { validateSettlementSafety } from "../src/lib/settlement-safety";
 import { simulatePolicy } from "../src/lib/policy-simulator";
 import { post, ledgerIdempotencyKey } from "../src/lib/ledger";
 import { evaluatePolicy } from "../src/lib/policy";
+import { invitationBelongsToUser } from "../src/lib/auth";
+import { createWorkOrderFromQuote } from "../src/lib/workorder";
+import { AppError } from "../src/lib/errors";
 
 const db = new PrismaClient();
 const A = (usd: number) => BigInt(Math.round(usd * 1e6));
@@ -24,8 +27,22 @@ let quote: any;
 let wo: any;
 
 async function ensureOrg() {
+  // Dedicated test org with its own treasury account: settlement safety
+  // requires a treasury for the order's asset/network, and this org must be
+  // isolated from the seeded demo org so cleanup here can't touch demo data.
   let o = await db.organisation.findUnique({ where: { slug: "orz-test-org" } });
   if (!o) o = await db.organisation.create({ data: { name: "ORZ Test Org (DEMO-TEST)", slug: "orz-test-org" } });
+  const A1M = BigInt(1_000_000);
+  let treasury = await db.treasuryAccount.findFirst({ where: { orgId: o.id, asset: "USDC", network: "solana-devnet" } });
+  if (!treasury) {
+    treasury = await db.treasuryAccount.create({
+      data: { orgId: o.id, label: "ORZ Test Treasury (DEMO-TEST)", address: "CYr2SGxYNg3vMEE6mu5Pbv1BgovMHv69ETKsBDhJwdGG", asset: "USDC", network: "solana-devnet" },
+    });
+  }
+  // Safety checks require the treasury to cover the order amount.
+  if (treasury.trackBalance < BigInt(100) * A1M) {
+    await db.treasuryAccount.update({ where: { id: treasury.id }, data: { trackBalance: BigInt(10_000) * A1M } });
+  }
   return o;
 }
 
@@ -100,8 +117,8 @@ describe("settlement safety engine", () => {
   it("passes all checks for a well-formed APPROVED order (fund)", async () => {
     await buildFixture("APPROVED", "UNFUNDED");
     const r = await validateSettlementSafety({ workOrderId: wo.id, action: "fund" });
-    expect(r.ok).toBe(true);
     expect(r.failures).toEqual([]);
+    expect(r.ok).toBe(true);
   });
 
   it("fails when provider is not approved", async () => {
@@ -177,5 +194,37 @@ describe("milestone partial release + idempotency", () => {
     const p1b = await post({ orgId: org.id, workOrderId: wo.id, entryType: "RELEASED", direction: "CREDIT", account: `provider:${provider.id}:payable`, amount: A(5), sourceType: "WORK_ORDER", sourceId: m.id, idempotencyKey: k1 });
     expect(p1b.replayed).toBe(true);
     expect(p1b.entry.id).toBe(p1.entry.id);
+  });
+});
+
+describe("purchase terms integrity", () => {
+  it("refuses to create a work order from a quote whose terms were tampered with", async () => {
+    await buildFixture("APPROVED", "UNFUNDED");
+    const quote = await db.quote.create({
+      data: {
+        publicId: `Q-TEST-${uniq()}`, serviceId: service.id, providerId: provider.id,
+        orgId: org.id, agentId: agent.id, amount: A(10), asset: "USDC", network: "solana-devnet",
+        terms: canonicalJson({ amountMinor: "1" }), termsHash: sha256(canonicalJson({ amountMinor: "10" })),
+        status: "ISSUED", expiresAt: new Date(Date.now() + 3_600_000),
+      },
+    });
+    let refused = false;
+    try {
+      await createWorkOrderFromQuote({ orgId: org.id, agentId: agent.id, quotePublicId: quote.publicId, actor: { kind: "AGENT", id: agent.id } });
+    } catch (e) {
+      refused = e instanceof AppError && e.code === "CONFLICT";
+    }
+    expect(refused).toBe(true);
+    // the quote must stay spendable-but-unmodified: no order was created from it
+    const after = await db.quote.findUnique({ where: { id: quote.id } });
+    expect(after?.status).toBe("ISSUED");
+  });
+});
+
+describe("invitation email binding", () => {
+  it("only the invited email may redeem an invitation (case-insensitive)", () => {
+    const invitation = { email: "Invited@Example.test" };
+    expect(invitationBelongsToUser(invitation, { email: "invited@example.test" })).toBe(true);
+    expect(invitationBelongsToUser(invitation, { email: "someone-else@example.test" })).toBe(false);
   });
 });

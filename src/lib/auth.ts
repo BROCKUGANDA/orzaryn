@@ -172,3 +172,11 @@ export async function setActiveOrg(userId: string, orgId: string) {
     data: { activeOrgId: orgId },
   });
 }
+
+/**
+ * An invitation is addressed to one email; only that account may redeem it.
+ * Shared by the accept route and its tests so the rule has a single home.
+ */
+export function invitationBelongsToUser(invitation: { email: string }, user: { email: string }): boolean {
+  return invitation.email.trim().toLowerCase() === user.email.trim().toLowerCase();
+}

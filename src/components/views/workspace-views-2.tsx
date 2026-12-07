@@ -348,11 +348,11 @@ export function WorkOrderDetailView({ publicId }: { publicId: string }) {
   const submitEvidence = useMutation({
     mutationFn: () =>
       orzFetch(`/api/work-orders/${publicId}/evidence`, {
+        providerKey: providerKey ?? undefined,
         body: {
           fileName: "deliverable.md",
           mimeType: "text/markdown",
           contentBase64: btoa(unescape(encodeURIComponent(evidenceText))),
-          providerIdClaim: providerKey ?? undefined,
         },
       }),
     onSuccess: () => {

@@ -107,7 +107,8 @@ async function main() {
   log("Provider accepted work order");
   mustOk(
     await call(`/api/work-orders/${woId}/evidence`, {
-      body: { fileName: "deliverable.md", mimeType: "text/markdown", contentBase64: Buffer.from("DEMO deliverable: task complete.").toString("base64"), providerIdClaim: providerRec.id },
+      body: { fileName: "deliverable.md", mimeType: "text/markdown", contentBase64: Buffer.from("DEMO deliverable: task complete.").toString("base64") },
+      headers: { "x-orz-provider": providerRec.id },
     }),
     "evidence submission",
   );

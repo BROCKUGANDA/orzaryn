@@ -8,6 +8,9 @@ import { AppError, ok } from "@/lib/errors";
 import { requireOrgUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
+import { idempotentGuard, idempotentStore } from "@/lib/api";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 
 export const dynamic = "force-dynamic";
 
@@ -32,28 +35,24 @@ export const GET = api(async (ctx) => {
 
 export const POST = api(async (ctx) => {
   const publicId = ctx.req.nextUrl?.pathname?.split("/")[3] ?? "";
-  const wo = await db.workOrder.findUnique({ where: { publicId } });
-  if (!wo) throw new AppError("NOT_FOUND", "Work order not found");
-
-  // provider authentication: provider portal session is out of scope for staging;
-  // provider operations are performed with the provider's registered identity via
-  // an operator or — programmatically — via the provider claim. We accept:
-  // (a) org user (buyers cannot submit evidence — reject unless operator of platform), or
-  // (b) provider principal via provider key header x-orz-provider (documented in dev portal).
+  // Provider authentication: the provider principal is identified ONLY by the
+  // x-orz-provider header (its registered provider id), never by a claim inside
+  // the request payload. A payload-declared identity would let any caller assert
+  // it and would also consume the single-use request body before validation.
   const providerKey = ctx.req.headers.get("x-orz-provider");
-  let providerId: string | null = null;
-  if (providerKey) {
-    const claim = await db.provider.findUnique({ where: { id: providerKey } });
-    if (claim && claim.status === "APPROVED") providerId = claim.id;
+  const provider = providerKey
+    ? await db.provider.findUnique({ where: { id: providerKey } })
+    : null;
+  if (!provider || provider.status !== "APPROVED") {
+    throw new AppError("FORBIDDEN", "Only an approved provider can submit evidence");
   }
-  if (!providerId) {
-    // dev/staging provider claim: provider submits through its registered id match
-    const claimed = await ctx.body<{ providerIdClaim?: string }>().catch(() => ({}) as { providerIdClaim?: string });
-    if (claimed.providerIdClaim && claimed.providerIdClaim === wo.providerId) {
-      providerId = claimed.providerIdClaim;
-    }
-  }
-  if (!providerId) throw new AppError("FORBIDDEN", "Only the provider of record can submit evidence");
+  // Resolve the order only within the provider's own organisation, and answer
+  // NOT_FOUND (never FORBIDDEN) for someone else's order so order IDs cannot be
+  // enumerated across tenants.
+  const wo = await db.workOrder.findUnique({ where: { publicId } });
+  if (!wo || wo.providerId !== provider.id) throw new AppError("NOT_FOUND", "Work order not found");
+  const providerId = provider.id;
+  const guard = await idempotentGuard(ctx, "work-orders.evidence", { publicId, fileName: ctx.req.headers.get("x-orz-file-name") });
 
   if (wo.state !== "ACCEPTED" && wo.state !== "IN_REVIEW") {
     throw new AppError("INVALID_TRANSITION", `Evidence can only be submitted while ACCEPTED (current: ${wo.state})`);
@@ -71,12 +70,12 @@ export const POST = api(async (ctx) => {
   const version = (await db.evidence.count({ where: { workOrderId: wo.id } })) + 1;
 
   // storage: server-side only, access-controlled path
-  const fs = await import("node:fs/promises");
-  const path = await import("node:path");
-  const dir = path.join(process.cwd(), "db", "evidence", wo.id);
-  await fs.mkdir(dir, { recursive: true });
-  const storageUri = path.join(dir, `v${version}-${contentHash.slice(0, 12)}-${parsed.data.fileName.replace(/[^a-zA-Z0-9._-]/g, "_")}`);
-  await fs.writeFile(storageUri, buf);
+  // (static imports: a dynamic import("node:fs/promises") emits a chunk named
+  // with a colon, which cannot be copied on Windows/NTFS standalone builds)
+  const dir = join(process.cwd(), "db", "evidence", wo.id);
+  await mkdir(dir, { recursive: true });
+  const storageUri = join(dir, `v${version}-${contentHash.slice(0, 12)}-${parsed.data.fileName.replace(/[^a-zA-Z0-9._-]/g, "_")}`);
+  await writeFile(storageUri, buf);
 
   const evidence = await db.evidence.create({
     data: {
@@ -97,5 +96,7 @@ export const POST = api(async (ctx) => {
     action: "evidence.submitted", resourceType: "evidence", resourceId: evidence.id,
     metadata: { workOrder: publicId, version, contentHash }, requestId: ctx.requestId,
   });
-  return ok({ id: evidence.id, version, contentHash, sizeBytes: buf.length });
+  const data = { id: evidence.id, version, contentHash, sizeBytes: buf.length };
+  await idempotentStore(ctx, 200, data);
+  return ok(data);
 });

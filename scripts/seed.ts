@@ -120,7 +120,7 @@ async function main() {
           name: spec.name,
           description: "DEMO provider for staging evaluation. Not a real business.",
           status: spec.status,
-          walletAddress: "DemoProviderWallet111111111111111111111111111",
+          walletAddress: "CBaHEPPaA2bjD51Rc53Fs1MVQfCXX4cwL6p89C2FhfEU",
           walletVerifiedAt: spec.status === "APPROVED" ? new Date() : null,
           contactEmail: "contact@demo.test",
           categories: JSON.stringify([spec.cat]),

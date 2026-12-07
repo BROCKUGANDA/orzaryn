@@ -1,7 +1,7 @@
 // ORZARYN — Milestones API (P0 E2E)
 // CRUD + accept/release per-milestone with Settlement Safety checks + evidence link.
 import { z } from "zod";
-import { api } from "@/lib/api";
+import { api, idempotentGuard, idempotentStore } from "@/lib/api";
 import { AppError, ok } from "@/lib/errors";
 import { requireOrgUser } from "@/lib/auth";
 import { db } from "@/lib/db";
@@ -48,6 +48,10 @@ export const POST = api(async (ctx) => {
   const b = await ctx.body<unknown>();
   const parsed = createSchema.safeParse(b);
   if (!parsed.success) throw new AppError("VALIDATION_ERROR", "Invalid milestone payload", parsed.error.flatten().fieldErrors);
+  const guard = await idempotentGuard(ctx, "work-orders.milestones.create", parsed.data);
+  if (guard.replay && guard.previous) {
+    return new Response(guard.previous.body, { status: guard.previous.status, headers: { "content-type": "application/json" } });
+  }
 
   const amount = parseToMinor(parsed.data.amount);
   if (amount <= 0n) throw new AppError("VALIDATION_ERROR", "Milestone amount must be positive");
@@ -64,6 +68,7 @@ export const POST = api(async (ctx) => {
     },
   });
   await audit({ orgId: p.orgId, actorType: "USER", actorId: p.userId, action: "milestone.created", resourceType: "milestone", resourceId: milestone.id, requestId: ctx.requestId });
+  await idempotentStore(ctx, 200, milestone);
   return ok(milestone);
 });
 

@@ -12,24 +12,32 @@ export const dynamic = "force-dynamic";
 
 const TOOL_NAMES = [
   "discover_services",
+  "get_service_details",
   "request_quote",
   "submit_proposal",
   "inspect_mandate",
+  "get_budget_status",
   "get_work_order",
   "get_evidence_state",
   "request_approval",
   "cancel_work_order",
+  "request_cancellation",
+  "get_settlement_receipt",
 ] as const;
 
 const inputSchemas: Record<(typeof TOOL_NAMES)[number], z.ZodTypeAny> = {
   discover_services: z.object({ category: z.string().optional() }),
+  get_service_details: z.object({ serviceId: z.string() }),
   request_quote: z.object({ serviceId: z.string(), requirements: z.string().max(2000).optional() }),
   submit_proposal: z.object({ quotePublicId: z.string() }),
   inspect_mandate: z.object({}),
+  get_budget_status: z.object({}),
   get_work_order: z.object({ publicId: z.string() }),
   get_evidence_state: z.object({ publicId: z.string() }),
   request_approval: z.object({ publicId: z.string(), note: z.string().max(500) }),
   cancel_work_order: z.object({ publicId: z.string(), reason: z.string().max(300) }),
+  request_cancellation: z.object({ publicId: z.string(), reason: z.string().max(300) }),
+  get_settlement_receipt: z.object({ publicId: z.string() }),
 };
 
 export const GET = api(async () => {
@@ -118,6 +126,19 @@ export const POST = api(async (ctx) => {
         termsHash: quote.termsHash, expiresAt: quote.expiresAt,
       });
     }
+    case "get_service_details": {
+      const service = await db.service.findUnique({ where: { id: i.serviceId! }, include: { provider: true } });
+      if (!service || service.status !== "LISTED" || service.provider.status !== "APPROVED") {
+        throw new AppError("NOT_FOUND", "Service not available");
+      }
+      return ok({
+        id: service.id, title: service.title, description: service.description,
+        category: service.category, version: service.version, provider: service.provider.name,
+        pricingModel: service.pricingModel, basePriceMinor: service.basePrice,
+        asset: service.asset, network: service.network, slaHours: service.slaHours,
+        acceptanceTerms: service.acceptanceTerms, termsHash: service.termsHash,
+      });
+    }
     case "submit_proposal": {
       const result = await createWorkOrderFromQuote({
         orgId: agent.orgId,
@@ -153,6 +174,36 @@ export const POST = api(async (ctx) => {
           validUntil: mandate.validUntil,
           approvalThresholdMinor: mandate.approvalThreshold,
         },
+      });
+    }
+    case "get_budget_status": {
+      const mandate = await db.mandate.findFirst({
+        where: { agentId: agent.agentId, status: "ACTIVE", validUntil: { gt: new Date() } },
+        orderBy: { createdAt: "desc" },
+      });
+      if (!mandate) return ok({ mandate: null });
+      const dayAgo = new Date(Date.now() - 24 * 3_600_000);
+      const weekAgo = new Date(Date.now() - 7 * 24 * 3_600_000);
+      const monthAgo = new Date(Date.now() - 30 * 24 * 3_600_000);
+      const sumSince = async (since: Date) => {
+        const r = await db.workOrder.aggregate({
+          where: { agentId: agent.agentId, createdAt: { gte: since }, state: { notIn: ["CANCELLED", "REJECTED"] } },
+          _sum: { amount: true },
+        });
+        return r._sum.amount ?? 0n;
+      };
+      const [spentDay, spentWeek, spentMonth] = [await sumSince(dayAgo), await sumSince(weekAgo), await sumSince(monthAgo)];
+      return ok({
+        asset: mandate.asset, network: mandate.network,
+        availableMinor: mandate.availableBudget, reservedMinor: mandate.reservedTotal, spentMinor: mandate.spentTotal,
+        aggregateBudgetMinor: mandate.aggregateBudget,
+        limits: {
+          perPurchaseMinor: mandate.perPurchaseLimit,
+          dailyMinor: mandate.dailyLimit, dailyUsedMinor: spentDay,
+          weeklyMinor: mandate.weeklyLimit, weeklyUsedMinor: spentWeek,
+          monthlyMinor: mandate.monthlyLimit, monthlyUsedMinor: spentMonth,
+        },
+        validUntil: mandate.validUntil,
       });
     }
     case "get_work_order": {
@@ -201,6 +252,31 @@ export const POST = api(async (ctx) => {
         reason: i.reason!,
       });
       return ok({ publicId: updated.publicId, state: updated.state });
+    }
+    case "request_cancellation": {
+      // Same guarded transition as cancel_work_order (the state machine decides
+      // whether the agent may cancel in the order's current state).
+      const updated = await transitionWorkOrder({
+        workOrderPublicId: i.publicId!,
+        action: "cancel",
+        actor: { kind: "AGENT", id: agent.agentId },
+        reason: i.reason!,
+      });
+      return ok({ publicId: updated.publicId, state: updated.state });
+    }
+    case "get_settlement_receipt": {
+      const wo = await db.workOrder.findFirst({ where: { publicId: i.publicId!, agentId: agent.agentId } });
+      if (!wo) throw new AppError("NOT_FOUND", "Work order not found for this agent");
+      const receipts = await db.settlementReceipt.findMany({ where: { workOrderId: wo.id }, orderBy: { createdAt: "desc" } });
+      return ok({
+        workOrderId: wo.publicId,
+        settlementState: wo.settlementState,
+        receipts: receipts.map((r) => ({
+          publicId: r.publicId, kind: r.kind, grossAmountMinor: r.grossAmount, feeAmountMinor: r.feeAmount,
+          netAmountMinor: r.netAmount, asset: r.asset, network: r.network, chainRef: r.chainRef,
+          settlementMode: r.settlementMode, confirmedAt: r.confirmedAt, createdAt: r.createdAt,
+        })),
+      });
     }
     default:
       throw new AppError("VALIDATION_ERROR", "Unhandled tool");

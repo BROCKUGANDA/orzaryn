@@ -1,0 +1,722 @@
+openapi: 3.1.0
+info:
+  title: ORZARYN API
+  version: "0.2.1"
+  description: |
+    Agent commerce control plane: identity, mandates, deterministic policy,
+    procurement, evidence and settlement.
+
+    All responses use one envelope:
+      success: { ok: true, data: <T>, requestId: <string> }
+      failure: { ok: false, error: { code: <string>, message: <string>, details?: <object> }, requestId: <string> }
+
+    Environments: DEMO / DEVNET / MAINNET are reported explicitly. This
+    deployment is DEVNET/DEMO staging; settlement is LEDGER_ONLY until the
+    escrow program is independently audited and deployed.
+  contact:
+    name: AI Azimara
+servers:
+  - url: http://localhost:3000
+    description: Local development
+  - url: https://orzaryn.example
+    description: Deployed instance (configure via APP_URL)
+
+security:
+  - sessionCookie: []
+  - agentKey: []
+
+tags:
+  - name: auth
+  - name: orgs
+  - name: agents
+  - name: mandates
+  - name: providers
+  - name: services
+  - name: quotes
+  - name: work-orders
+  - name: treasury
+  - name: ledger
+  - name: ops
+  - name: mcp
+
+paths:
+  /api/health:
+    get:
+      tags: [ops]
+      summary: Liveness and dependency status
+      security: []
+      responses:
+        "200": { description: Dependency status (chain mode, worker, DB). }
+
+  /api/auth/{action}:
+    parameters:
+      - $ref: "#/components/parameters/authAction"
+    post:
+      tags: [auth]
+      summary: Signup, login or logout
+      description: |
+        action = signup | login | logout.
+        signup/login body: { email, password }. logout has no body.
+      security: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                email: { type: string, format: email }
+                password: { type: string, minLength: 8 }
+                name: { type: string }
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+        "401": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+    get:
+      tags: [auth]
+      summary: Current principal (`/api/auth/me`)
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/authAction"
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+
+  /api/orgs:
+    get:
+      tags: [orgs]
+      summary: Organisation context, members, invitations
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+        "401": { $ref: "#/components/responses/Error" }
+    post:
+      tags: [orgs]
+      summary: Create or switch organisation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                slug: { type: string }
+                orgId: { type: string }
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  /api/orgs/invitations:
+    get:
+      tags: [orgs]
+      summary: List pending invitations
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+    post:
+      tags: [orgs]
+      summary: Invite a member (OWNER/ADMIN)
+      description: Returns a single-use accept token once; email delivery is a deployment concern.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, role]
+              properties:
+                email: { type: string, format: email }
+                role: { $ref: "#/components/schemas/Role" }
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  /api/orgs/invitations/accept:
+    post:
+      tags: [orgs]
+      summary: Accept an invitation
+      description: The signed-in user's email must match the invited email.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token: { type: string }
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  /api/agents:
+    get:
+      tags: [agents]
+      summary: List agents in the active organisation
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+    post:
+      tags: [agents]
+      summary: Register an agent
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+                description: { type: string }
+                developer: { type: string }
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+
+  /api/agents/{id}:
+    parameters:
+      - $ref: "#/components/parameters/id"
+    get:
+      tags: [agents]
+      summary: Agent detail
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      tags: [agents]
+      summary: Activate, suspend or revoke an agent
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action: { type: string, enum: [activate, suspend, revoke] }
+                reason: { type: string }
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+
+  /api/agents/{id}/keys:
+    parameters:
+      - $ref: "#/components/parameters/id"
+    get:
+      tags: [agents]
+      summary: List API keys (metadata only)
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+    post:
+      tags: [agents]
+      summary: Issue an API key
+      description: The secret is returned once as `fullKey` and never stored in plaintext.
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+
+  /api/mandates:
+    get:
+      tags: [mandates]
+      summary: List mandates
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+    post:
+      tags: [mandates]
+      summary: Create a mandate
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/MandateInput" }
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+
+  /api/mandates/{id}:
+    parameters:
+      - $ref: "#/components/parameters/id"
+    get:
+      tags: [mandates]
+      summary: Mandate detail
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+    patch:
+      tags: [mandates]
+      summary: Amend or revoke a mandate
+      description: Creates a new mandate version; historical decisions keep their version.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                action: { type: string, enum: [update, revoke] }
+                perPurchaseLimit: { type: string }
+                dailyLimit: { type: string }
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+
+  /api/providers:
+    get:
+      tags: [providers]
+      summary: Provider directory
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+    post:
+      tags: [providers]
+      summary: Apply as a provider
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, contactEmail]
+              properties:
+                name: { type: string }
+                description: { type: string }
+                contactEmail: { type: string, format: email }
+                website: { type: string }
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+
+  /api/providers/{id}:
+    parameters:
+      - $ref: "#/components/parameters/id"
+    get:
+      tags: [providers]
+      summary: Provider detail
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+    patch:
+      tags: [providers]
+      summary: Provider lifecycle (review, approve, suspend, verify wallet)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action: { type: string, enum: [start_review, approve, reject, suspend, reinstate, verify_wallet] }
+                note: { type: string }
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+
+  /api/services:
+    get:
+      tags: [services]
+      summary: List published services
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+    post:
+      tags: [services]
+      summary: Publish a service
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ServiceInput" }
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+
+  /api/quotes:
+    get:
+      tags: [quotes]
+      summary: List quotes
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+    post:
+      tags: [quotes]
+      summary: Request a quote
+      description: Returns an immutable, hash-bound quote with an expiry.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [serviceId]
+              properties:
+                serviceId: { type: string }
+                agentId: { type: string }
+                requirements: { type: string }
+                ttlHours: { type: integer, minimum: 1 }
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /api/work-orders:
+    get:
+      tags: [work-orders]
+      summary: List work orders
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+    post:
+      tags: [work-orders]
+      summary: Create a work order from a quote (policy-evaluated)
+      description: |
+        Runs deterministic policy evaluation, atomically reserves budget and
+        freezes an immutable terms snapshot. Requires `Idempotency-Key`.
+      parameters:
+        - $ref: "#/components/parameters/idempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [quotePublicId]
+              properties:
+                quotePublicId: { type: string }
+                agentId: { type: string }
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /api/work-orders/{id}:
+    parameters:
+      - $ref: "#/components/parameters/id"
+    get:
+      tags: [work-orders]
+      summary: Work order detail (terms, events, receipts)
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /api/work-orders/{id}/transition:
+    parameters:
+      - $ref: "#/components/parameters/id"
+    post:
+      tags: [work-orders]
+      summary: Drive the work-order state machine
+      description: |
+        action = approve | reject | fund | accept | deliver | review_start |
+        review_accept | review_reject | request_revision | release | refund |
+        open_dispute | resolve_dispute | cancel.
+        Validated server-side against the legal transition table. Requires
+        `Idempotency-Key`.
+      parameters:
+        - $ref: "#/components/parameters/idempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action: { type: string }
+                reason: { type: string }
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+
+  /api/work-orders/{id}/evidence:
+    parameters:
+      - $ref: "#/components/parameters/id"
+    get:
+      tags: [work-orders]
+      summary: Evidence versions for an order (buyer)
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+    post:
+      tags: [work-orders]
+      summary: Submit delivery evidence (provider)
+      description: |
+        Requires `x-orz-provider: <providerId>` for the order's provider.
+        The server computes the SHA-256 of the decoded content; only the
+        commitment and access-controlled storage path are recorded.
+      parameters:
+        - name: x-orz-provider
+          in: header
+          required: true
+          schema: { type: string }
+        - $ref: "#/components/parameters/idempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fileName, mimeType, contentBase64]
+              properties:
+                fileName: { type: string }
+                mimeType:
+                  type: string
+                  enum: [text/plain, text/markdown, application/json, text/csv, application/pdf, image/png, image/jpeg, application/zip]
+                contentBase64: { type: string }
+                note: { type: string }
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /api/work-orders/{id}/milestones:
+    parameters:
+      - $ref: "#/components/parameters/id"
+    get:
+      tags: [work-orders]
+      summary: List milestones
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+    post:
+      tags: [work-orders]
+      summary: Create a milestone
+      parameters:
+        - $ref: "#/components/parameters/idempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title, amount]
+              properties:
+                title: { type: string }
+                description: { type: string }
+                amount: { type: string, description: decimal string, e.g. "5.00" }
+                sequence: { type: integer }
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+    put:
+      tags: [work-orders]
+      summary: Update a milestone (submit evidence, release)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [milestoneId, action]
+              properties:
+                milestoneId: { type: string }
+                action: { type: string, enum: [submit_evidence, accept, release, reject] }
+                evidenceLink: { type: string }
+                note: { type: string }
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+    delete:
+      tags: [work-orders]
+      summary: Delete a milestone
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+
+  /api/treasury:
+    get:
+      tags: [treasury]
+      summary: Treasury accounts and totals
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+    post:
+      tags: [treasury]
+      summary: Record a treasury movement (deposit/withdraw)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action, amount]
+              properties:
+                action: { type: string, enum: [deposit, withdraw] }
+                amount: { type: string }
+                accountId: { type: string }
+                note: { type: string }
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+
+  /api/ledger:
+    get:
+      tags: [ledger]
+      summary: Ledger entries (`?format=csv` for export)
+      responses:
+        "200": { description: JSON entries or CSV. }
+
+  /api/reconciliation:
+    get:
+      tags: [ledger]
+      summary: Run ledger/chain reconciliation
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+
+  /api/receipts/{publicId}:
+    get:
+      tags: [ledger]
+      summary: Public settlement receipt
+      security: []
+      parameters:
+        - name: publicId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /api/mcp:
+    get:
+      tags: [mcp]
+      summary: MCP tool index (requires agent key)
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+    post:
+      tags: [mcp]
+      summary: Invoke an MCP tool
+      description: |
+        Tools: discover_services, get_service_details, request_quote,
+        submit_proposal, inspect_mandate, get_budget_status, get_work_order,
+        get_evidence_state, request_approval, cancel_work_order,
+        request_cancellation, get_settlement_receipt.
+        Human-authority tools (approve, change mandate, move funds, settle) are
+        deliberately NOT exposed to agents.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tool]
+              properties:
+                tool: { type: string }
+                input: { type: object }
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+        "401": { $ref: "#/components/responses/Error" }
+
+  /api/ops:
+    get:
+      tags: [ops]
+      summary: Operational status (health, DLQ, checkpoints)
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+    post:
+      tags: [ops]
+      summary: Operational action (OWNER/ADMIN)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action: { type: string, enum: [pause, resume, replay_dead_letter, reconcile] }
+                reason: { type: string }
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+        "403": { $ref: "#/components/responses/Error" }
+
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: orz_session
+      description: Signed session cookie issued by /api/auth/login.
+    agentKey:
+      type: apiKey
+      in: header
+      name: x-orz-key
+      description: Agent API key `ozk_<id>.<secret>`; the secret is shown once.
+
+  parameters:
+    id:
+      name: id
+      in: path
+      required: true
+      schema: { type: string }
+    idempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: Required for financial POSTs; a replay returns the stored response, a reused key with a different payload is rejected.
+      schema: { type: string }
+    authAction:
+      name: action
+      in: path
+      required: true
+      schema: { type: string, enum: [signup, login, logout, me] }
+
+  responses:
+    Ok:
+      description: Successful response (uniform envelope).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/OkEnvelope" }
+    Error:
+      description: Error response (uniform envelope, no stack traces).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+
+  schemas:
+    OkEnvelope:
+      type: object
+      required: [ok, data]
+      properties:
+        ok: { type: boolean, const: true }
+        data: {}
+        requestId: { type: string }
+    ErrorEnvelope:
+      type: object
+      required: [ok, error]
+      properties:
+        ok: { type: boolean, const: false }
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { $ref: "#/components/schemas/ErrorCode" }
+            message: { type: string }
+            details: {}
+        requestId: { type: string }
+    ErrorCode:
+      type: string
+      enum:
+        - VALIDATION_ERROR
+        - UNAUTHENTICATED
+        - FORBIDDEN
+        - NOT_FOUND
+        - CONFLICT
+        - RATE_LIMITED
+        - INTERNAL
+        - AGENT_REVOKED
+        - MANDATE_INVALID
+        - MANDATE_EXPIRED
+        - POLICY_DENIED
+        - QUOTE_EXPIRED
+        - PROVIDER_NOT_APPROVED
+        - INVALID_TRANSITION
+        - IDEMPOTENCY_REPLAY
+        - SETTLEMENT_SAFETY_FAILED
+        - CHAIN_UNAVAILABLE
+        - PAYMENT_PENDING
+    Role:
+      type: string
+      enum: [OWNER, ADMIN, APPROVER, TREASURER, MEMBER, VIEWER]
+    MandateInput:
+      type: object
+      required: [agentId]
+      properties:
+        agentId: { type: string }
+        perPurchaseLimit: { type: string }
+        dailyLimit: { type: string }
+        weeklyLimit: { type: string }
+        monthlyLimit: { type: string }
+        aggregateBudget: { type: string }
+        maxConcurrent: { type: integer }
+        approvalThreshold: { type: string }
+        validUntil: { type: string, format: date-time }
+        providerAllowlist: { type: array, items: { type: string } }
+        serviceCategories: { type: array, items: { type: string } }
+    ServiceInput:
+      type: object
+      required: [providerId, title, description, category]
+      properties:
+        providerId: { type: string }
+        title: { type: string }
+        description: { type: string }
+        category: { type: string, enum: [DATA, DEVELOPMENT, CONTENT, RESEARCH, INTEGRATION, OPS] }
+        pricingModel: { type: string, enum: [FIXED, QUOTED] }
+        basePrice: { type: string }
+        slaHours: { type: integer }
+        acceptanceTerms: { type: string }
