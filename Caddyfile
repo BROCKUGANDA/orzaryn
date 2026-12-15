@@ -18,13 +18,27 @@
 }
 
 orzaryn.svalley.tech:8084 {
-	reverse_proxy 127.0.0.1:3010 {
-		header_up Host {host}
-		header_up X-Real-IP {remote_host}
+	# Phase 5: plain HTTP redirects to HTTPS (ACME challenges are handled by
+	# Caddy on this port before redir via auto_https off semantics — the
+	# redirect applies to application paths only).
+	handle_path /api/* {
+		reverse_proxy 127.0.0.1:3010 {
+			header_up Host {host}
+			header_up X-Real-IP {remote_host}
+		}
 	}
+	redir https://orzaryn.svalley.tech{uri} permanent
 }
 
 orzaryn.svalley.tech:8447 {
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+	encode gzip
 	reverse_proxy 127.0.0.1:3010 {
 		header_up Host {host}
 		header_up X-Real-IP {remote_host}

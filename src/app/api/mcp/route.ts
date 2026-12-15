@@ -1,6 +1,9 @@
-// ORZARYN — MCP-style agent API (Stage 16). Narrowly scoped tools; every call
-// carries authenticated agent context; agents CANNOT reach the chain adapter
-// or policy internals — only these tools.
+// ORZARYN — agent tool API over HTTP JSON (Stage 16, Phase 7 protocol honesty).
+// This is MCP-COMPATIBLE SEMANTICS (tool names, scoped inputs, agent auth) but
+// NOT the MCP wire protocol (no JSON-RPC initialize/tools/list). The real MCP
+// SDK endpoint is a documented pilot item; see docs/MCP_API_REFERENCE.md.
+// Agents CANNOT reach the chain adapter or policy internals — only these tools.
+// Phase 7: request_approval now creates/exposes a real Approval entity.
 import { z } from "zod";
 import { api } from "@/lib/api";
 import { AppError, ok } from "@/lib/errors";
@@ -23,6 +26,7 @@ const TOOL_NAMES = [
   "cancel_work_order",
   "request_cancellation",
   "get_settlement_receipt",
+  "accept_or_reject_quote",
 ] as const;
 
 const inputSchemas: Record<(typeof TOOL_NAMES)[number], z.ZodTypeAny> = {
@@ -38,6 +42,11 @@ const inputSchemas: Record<(typeof TOOL_NAMES)[number], z.ZodTypeAny> = {
   cancel_work_order: z.object({ publicId: z.string(), reason: z.string().max(300) }),
   request_cancellation: z.object({ publicId: z.string(), reason: z.string().max(300) }),
   get_settlement_receipt: z.object({ publicId: z.string() }),
+  accept_or_reject_quote: z.object({
+    publicId: z.string(),
+    decision: z.enum(["accept", "reject"]),
+    reason: z.string().max(500).optional(),
+  }),
 };
 
 export const GET = api(async () => {
@@ -232,17 +241,25 @@ export const POST = api(async (ctx) => {
     case "request_approval": {
       const wo = await db.workOrder.findFirst({ where: { publicId: i.publicId!, agentId: agent.agentId } });
       if (!wo) throw new AppError("NOT_FOUND", "Work order not found for this agent");
-      await db.workOrderEvent.create({
-        data: {
+      if (wo.state === "PENDING_APPROVAL") {
+        // Real Approval entity (Phase 3/7): hash-bound, expiring, maker-checker.
+        const { requestApproval } = await import("@/lib/approval");
+        const approval = await requestApproval({
           workOrderId: wo.id,
-          seq: (await db.workOrderEvent.count({ where: { workOrderId: wo.id } })) + 1,
-          action: "approval_requested",
-          actorType: "AGENT",
-          actorId: agent.agentId,
-          reason: i.note!,
-        },
-      });
-      return ok({ queued: wo.state === "PENDING_APPROVAL", state: wo.state });
+          orgId: wo.orgId,
+          requestedByType: "AGENT",
+          requestedBy: agent.agentId,
+        });
+        return ok({
+          queued: true,
+          state: wo.state,
+          approvalId: approval.id,
+          payloadHash: approval.payloadHash,
+          expiresAt: approval.expiresAt,
+          note: i.note!,
+        });
+      }
+      return ok({ queued: false, state: wo.state, note: `Order is ${wo.state}; no approval needed or possible now.` });
     }
     case "cancel_work_order": {
       const updated = await transitionWorkOrder({
@@ -277,6 +294,32 @@ export const POST = api(async (ctx) => {
           settlementMode: r.settlementMode, confirmedAt: r.confirmedAt, createdAt: r.createdAt,
         })),
       });
+    }
+    case "accept_or_reject_quote": {
+      // Provider-side tool (Phase 7): requires a scoped provider key, never
+      // an agent key. Accepts/rejects the provider's own funded order.
+      const { providerFromApiKey, requireProviderScope } = await import("@/lib/provider-auth");
+      const principal = await providerFromApiKey(ctx.req.headers.get("x-orz-provider-key"));
+      if (!principal) throw new AppError("UNAUTHENTICATED", "A valid provider API key (x-orz-provider-key) is required for this tool");
+      requireProviderScope(principal, "order:accept");
+      const wo = await db.workOrder.findFirst({ where: { publicId: i.publicId! } });
+      if (!wo || wo.providerId !== principal.providerId) throw new AppError("NOT_FOUND", "Work order not found for this provider");
+      if (i.decision === "reject") {
+        if (!i.reason?.trim()) throw new AppError("VALIDATION_ERROR", "A reason is required to reject");
+        const updated = await transitionWorkOrder({
+          workOrderPublicId: wo.publicId,
+          action: "open_dispute",
+          actor: { kind: "PROVIDER", id: principal.providerId },
+          reason: i.reason,
+        });
+        return ok({ publicId: updated.publicId, state: updated.state, decision: "rejected" });
+      }
+      const updated = await transitionWorkOrder({
+        workOrderPublicId: wo.publicId,
+        action: "accept",
+        actor: { kind: "PROVIDER", id: principal.providerId },
+      });
+      return ok({ publicId: updated.publicId, state: updated.state, decision: "accepted" });
     }
     default:
       throw new AppError("VALIDATION_ERROR", "Unhandled tool");

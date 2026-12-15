@@ -8,6 +8,7 @@ import { logger } from "./logger";
 import { releaseReservation } from "./policy";
 import { escrowInvariant } from "./ledger";
 import { env } from "./env";
+import { expirePaymentIntents, syncPaymentIntents } from "./payments";
 
 const log = logger("events");
 
@@ -85,6 +86,13 @@ async function processWebhookEvent(id: string): Promise<void> {
 }
 
 export async function processInboxOnce(): Promise<{ processed: number; failed: number }> {
+  // Phase 5: reclaim rows stuck in PROCESSING by a crashed worker (lease
+  // expired after 120s without completion) back to FAILED for retry.
+  const leaseCutoff = new Date(Date.now() - 120_000);
+  await db.webhookEvent.updateMany({
+    where: { status: "PROCESSING", processedAt: null, receivedAt: { lt: leaseCutoff } },
+    data: { status: "FAILED", lastError: "lease_expired_reclaimed", nextRetryAt: new Date() },
+  }).catch(() => {});
   const claimable = await db.webhookEvent.findMany({
     where: {
       status: { in: ["PENDING", "FAILED"] },
@@ -204,7 +212,7 @@ export async function publishOutboxOnce(): Promise<{ published: number; failed: 
   const now = new Date();
   const pending = await db.outboxEvent.findMany({
     where: {
-      status: "PENDING",
+      status: { in: ["PENDING", "PROCESSING"] },
       OR: [{ nextRetryAt: null }, { nextRetryAt: { lte: now } }],
     },
     take: 20,
@@ -213,12 +221,27 @@ export async function publishOutboxOnce(): Promise<{ published: number; failed: 
   let published = 0;
   let failed = 0;
   for (const evt of pending) {
-    // Transactional claim: only one worker instance may attempt delivery.
+    // Phase 5: transactional claim via a real PROCESSING status (was:
+    // increment attempts while staying PENDING — two workers could both
+    // deliver). PROCESSING rows older than the lease are reclaimed below.
     const claimed = await db.outboxEvent.updateMany({
       where: { id: evt.id, status: "PENDING" },
-      data: { attempts: { increment: 1 } },
+      data: { attempts: { increment: 1 }, status: "PROCESSING" },
     });
-    if (claimed.count !== 1) continue;
+    if (claimed.count !== 1) {
+      // Already claimed by another worker (or reclaimable): reset stale
+      // PROCESSING rows back to PENDING so this tick can pick them up.
+      const stale = await db.outboxEvent.findFirst({
+        where: { id: evt.id, status: "PROCESSING" },
+      });
+      if (stale && stale.createdAt.getTime() < Date.now() - 120_000) {
+        await db.outboxEvent.updateMany({
+          where: { id: evt.id, status: "PROCESSING" },
+          data: { status: "PENDING", nextRetryAt: new Date() },
+        });
+      }
+      continue;
+    }
 
     if (subscribers.length === 0) {
       // No external subscribers: the DB row itself is the durable event record
@@ -261,6 +284,18 @@ export async function publishOutboxOnce(): Promise<{ published: number; failed: 
 // ── sweeps ───────────────────────────────────────────────────────────────────
 
 export async function sweepExpiredReservations(): Promise<number> {
+  // Phase 3: never expire a reservation whose work order is still awaiting
+  // human approval — instead extend it (approval TTL) so commitReservationFor
+  // cannot silently no-op after a sweeper race.
+  const pendingApproval = await db.budgetReservation.findMany({
+    where: { status: "RESERVED", workOrder: { state: "PENDING_APPROVAL" } },
+  });
+  for (const r of pendingApproval) {
+    await db.budgetReservation.update({
+      where: { id: r.id },
+      data: { expiresAt: new Date(Date.now() + 48 * 3_600_000) },
+    });
+  }
   const expired = await db.budgetReservation.findMany({
     where: { status: "RESERVED", expiresAt: { lt: new Date() } },
   });
@@ -353,6 +388,8 @@ export function startWorkers() {
       await publishOutboxOnce();
       await sweepExpiredReservations();
       await sweepExpiredQuotes();
+      await expirePaymentIntents();
+      await syncPaymentIntents();
       await checkpoint();
     } catch (e) {
       log.error("worker.tick_failed", { error: e instanceof Error ? e.message : "unknown" });
@@ -372,9 +409,23 @@ export function startWorkers() {
 }
 
 async function checkpoint() {
+  // Phase 5: checkpoints reflect REAL queue progress (oldest unprocessed
+  // row timestamp), so health can report backlog age honestly.
+  const [inboxOldest, outboxOldest] = await Promise.all([
+    db.webhookEvent.findFirst({
+      where: { status: { in: ["PENDING", "FAILED", "PROCESSING"] } },
+      orderBy: { receivedAt: "asc" },
+      select: { receivedAt: true },
+    }),
+    db.outboxEvent.findFirst({
+      where: { status: { in: ["PENDING", "PROCESSING"] } },
+      orderBy: { createdAt: "asc" },
+      select: { createdAt: true },
+    }),
+  ]);
   const sources = [
-    { source: "inbox", cursor: new Date().toISOString() },
-    { source: "outbox", cursor: new Date().toISOString() },
+    { source: "inbox", cursor: inboxOldest ? inboxOldest.receivedAt.toISOString() : new Date().toISOString() },
+    { source: "outbox", cursor: outboxOldest ? outboxOldest.createdAt.toISOString() : new Date().toISOString() },
     { source: "sweep", cursor: new Date().toISOString() },
   ];
   for (const s of sources) {

@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   deploy:
-    name: checkout → build → restart → health-gate
+    name: checkout → build → migrate → restart → health-gate
     # Self-hosted runner on the application VPS: no SSH or rsync hop needed.
     runs-on: self-hosted
     if: github.event_name != 'pull_request'
@@ -33,13 +33,19 @@ jobs:
         run: |
           set -euo pipefail
           APP="/mnt/data/orz_deploy"
+          PREV="/mnt/data/orz_deploy_prev"
           test -f "$APP/.env" || { echo "✗ $APP/.env missing on this host"; exit 1; }
-          # .env and the SQLite database live outside git and must survive deploys.
+          # Phase 5: retain the previous build for rollback instead of
+          # destroying it with --delete. .env and the DB live outside git.
+          if [ -d "$APP/.next" ]; then
+            mkdir -p "$PREV"
+            rsync -a --delete "$APP/.next/" "$PREV/.next/" || true
+          fi
           rsync -a --delete \
             --exclude='.env' --exclude='db' --exclude='logs' --exclude='.git' \
             repo-src/ "$APP"/
 
-      - name: Build (standalone) and restart
+      - name: Build, migrate, and restart
         shell: bash
         run: |
           set -euo pipefail
@@ -48,6 +54,10 @@ jobs:
           BUN="$(command -v bun || echo "$HOME/.bun/bin/bun")"
           "$BUN" install
           "$BUN"x prisma generate
+          # Phase 5: migrations run BEFORE restart (was missing entirely —
+          # schema changes silently never reached the VPS DB).
+          set -a; . "$APP/.env"; set +a
+          "$BUN"x prisma migrate deploy
           "$BUN" run build
           sudo systemctl restart orzaryn.service
           sudo cp Caddyfile /etc/caddy/orzaryn/Caddyfile
@@ -71,6 +81,12 @@ jobs:
         if: failure()
         shell: bash
         run: |
-          echo "Health gate failed → restarting last known service state and dumping recent logs"
+          set -uo pipefail
+          APP="/mnt/data/orz_deploy"
+          PREV="/mnt/data/orz_deploy_prev"
+          echo "Health gate failed → restoring previous build"
+          if [ -d "$PREV/.next" ]; then
+            rsync -a --delete "$PREV/.next/" "$APP/.next/" || true
+          fi
           sudo systemctl restart orzaryn.service || true
           journalctl -u orzaryn.service -n 80 --no-pager || true

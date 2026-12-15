@@ -10,15 +10,27 @@ permissions:
 
 jobs:
   build:
-    name: lint · typecheck · build · test
+    name: lint · typecheck · migrate · build · test (Postgres)
     runs-on: self-hosted
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: orzaryn_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 3s --health-retries 10
     steps:
       - uses: actions/checkout@v4
 
-      - name: Setup Bun
+      - name: Setup Bun (pinned)
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version: 1.4.2
 
       - name: Install deps
         run: bun install --frozen-lockfile
@@ -31,19 +43,24 @@ jobs:
       - name: Prisma generate
         run: bunx prisma generate
 
-      - name: Typecheck
+      - name: Typecheck (blocking)
         run: bunx tsc --noEmit
 
-      - name: Build (standalone)
+      - name: Migrate (clean database)
+        run: bunx prisma migrate deploy
+        env:
+          DATABASE_URL: "postgresql://postgres:ci@localhost:5432/orzaryn_ci"
+
+      - name: Build (standalone; type errors fail the build)
         run: bun run build
         env:
-          DATABASE_URL: "file:../db/ci.db"
+          DATABASE_URL: "postgresql://postgres:ci@localhost:5432/orzaryn_ci"
           SESSION_SECRET: "ci_ephemeral_secret_for_build_only_not_production"
           APP_ENV: "staging"
 
-      - name: Unit + integration tests
+      - name: Unit + integration tests (Postgres)
         run: bun test
         env:
-          DATABASE_URL: "file:../db/ci-test.db"
+          DATABASE_URL: "postgresql://postgres:ci@localhost:5432/orzaryn_ci"
           SESSION_SECRET: "ci_ephemeral_secret_for_tests_only"
           APP_ENV: "staging"

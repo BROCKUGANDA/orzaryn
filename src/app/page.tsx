@@ -1,7 +1,7 @@
 "use client";
 // ORZARYN — application shell & internal view router (ADR-008).
 import { useEffect } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { LogoHorizontal } from "@/components/brand/brand";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTrigger, SheetTitle } from "@/components/ui/sheet";
@@ -15,6 +15,7 @@ import { DashboardView, AgentsView, MandatesView, ProvidersView } from "@/compon
 import { QuotesView, PurchaseView, ApprovalsView, WorkOrdersView, WorkOrderDetailView } from "@/components/views/workspace-views-2";
 import { SettlementsView, DisputesView, TreasuryView, ReportsView, DevelopersView, AdminView } from "@/components/views/workspace-views-3";
 import { EscrowView, SimulatorView, ReconciliationView, TrustView } from "@/components/views/workspace-views-4";
+import { ProviderPortalView } from "@/components/views/provider-portal";
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false } },
@@ -38,13 +39,30 @@ const NAV: { key: ViewKey; label: string; permission?: string }[] = [
   { key: "trust", label: "Trust" },
   { key: "reports", label: "Reports" },
   { key: "developers", label: "Developers" },
+  { key: "provider-portal", label: "Provider portal" },
   { key: "admin", label: "Admin", permission: "org.manage" },
 ];
 
+const VIEW_TITLES: Record<string, string> = {
+  home: "Home", auth: "Sign in", onboarding: "Get started", dashboard: "Overview",
+  agents: "Agents", mandates: "Mandates", providers: "Providers", quotes: "Marketplace",
+  purchase: "Purchase", approvals: "Approvals", workorders: "Work orders",
+  "workorder-detail": "Work order", settlements: "Settlements", disputes: "Disputes",
+  treasury: "Treasury", escrow: "Escrow", simulator: "Simulator",
+  reconciliation: "Reconciliation", trust: "Trust", reports: "Reports",
+  developers: "Developers", admin: "Admin", "provider-portal": "Provider portal",
+};
+
 function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
   const { view, setView, session } = useApp();
-  const approvals = queryClient.getQueryData<{ pending: unknown[] }>(["approvals"]);
-  const pendingCount = approvals?.pending.length ?? 0;
+  // Phase 6: reactive badge (was a one-shot getQueryData read that never updated).
+  const { data: approvalsData } = useQuery<{ pending?: unknown[]; approvals?: unknown[] }>({
+    queryKey: ["approvals"],
+    queryFn: async () => (await orzFetch<{ data: { pending?: unknown[]; approvals?: unknown[] } }>("/api/approvals")).data,
+    enabled: Boolean(session?.activeOrgId),
+    refetchInterval: 30_000,
+  });
+  const pendingCount = (approvalsData?.pending?.length ?? 0) + (approvalsData?.approvals?.length ?? 0);
   return (
     <nav aria-label="Workspace" className="flex flex-col gap-0.5">
       {NAV.filter((n) => !n.permission || hasPermission(session, n.permission)).map((n) => (
@@ -76,6 +94,12 @@ function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
 function AppShell({ children }: { children: React.ReactNode }) {
   const { session, setSession, setView, view } = useApp();
   const org = session?.orgs?.find((o) => o.id === session.activeOrgId);
+
+  // Phase 6: per-view document title (single-route router has no metadata per view).
+  useEffect(() => {
+    const label = VIEW_TITLES[view] ?? "ORZARYN";
+    document.title = view === "home" ? "ORZARYN — Controlled Autonomy for Agent Procurement" : `${label} | ORZARYN`;
+  }, [view]);
 
   async function logout() {
     await orzFetch("/api/auth/logout", { body: {} }).catch(() => {});
@@ -148,6 +172,7 @@ function CurrentView() {
     case "reports": rendered = <ReportsView />; break;
     case "developers": rendered = <DevelopersView />; break;
     case "admin": rendered = <AdminView />; break;
+    case "provider-portal": rendered = <ProviderPortalView />; break;
     case "onboarding": rendered = <OnboardingView />; break;
     case "auth": rendered = <AuthView />; break;
     default: rendered = <HomeView />;

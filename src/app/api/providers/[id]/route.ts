@@ -1,34 +1,47 @@
-// ORZARYN — provider review (platform operators) + detail (Stage 10/15)
+// ORZARYN — provider review (platform operators) + detail (Stage 10/15).
+// Phase 2: approval/suspension require platform-operator authority (SF-8);
+// wallet verification requires a real wallet challenge — never admin-asserted.
 import { z } from "zod";
 import { api } from "@/lib/api";
 import { AppError, ok } from "@/lib/errors";
 import { requireOrgUser } from "@/lib/auth";
+import { requirePlatformOperator } from "@/lib/operator";
+import { consumeChallenge } from "@/lib/wallet";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
 
 export const dynamic = "force-dynamic";
 
 export const GET = api(async (ctx) => {
-  await requireOrgUser();
+  const p = await requireOrgUser();
   const id = ctx.req.nextUrl?.pathname?.split("/")[3] ?? "";
   const provider = await db.provider.findUnique({
     where: { id },
     include: { services: true, _count: { select: { workOrders: true } } },
   });
   if (!provider) throw new AppError("NOT_FOUND", "Provider not found");
+  // Phase 2 (SF-3): wallet/contact are disclosed in full only to operators,
+  // the owning org, or when the provider is APPROVED (public listing).
+  const isOperator = (() => { try { requirePlatformOperator(p); return true; } catch { return false; } })();
+  const isOwner = provider.orgId !== null && provider.orgId === p.orgId;
+  if (!isOperator && !isOwner && provider.status !== "APPROVED") {
+    const { walletAddress, contactEmail, ...redacted } = provider;
+    void walletAddress; void contactEmail;
+    return ok({ ...redacted, walletAddress: undefined, contactEmail: undefined });
+  }
   return ok(provider);
 });
 
 const reviewSchema = z.object({
   action: z.enum(["start_review", "approve", "reject", "suspend", "reinstate", "verify_wallet"]),
   note: z.string().max(500).optional(),
+  nonce: z.string().optional(),
+  signature: z.string().optional(),
 });
 
 export const PATCH = api(async (ctx) => {
   const p = await requireOrgUser();
-  if (p.role !== "OWNER" && p.role !== "ADMIN") {
-    throw new AppError("FORBIDDEN", "Only OWNER/ADMIN can review providers");
-  }
+  requirePlatformOperator(p);
   const id = ctx.req.nextUrl?.pathname?.split("/")[3] ?? "";
   const provider = await db.provider.findUnique({ where: { id } });
   if (!provider) throw new AppError("NOT_FOUND", "Provider not found");
@@ -59,10 +72,19 @@ export const PATCH = api(async (ctx) => {
       if (provider.status !== "SUSPENDED") throw new AppError("INVALID_TRANSITION", "Only SUSPENDED providers can be reinstated");
       status = "APPROVED";
       break;
-    case "verify_wallet":
-      // In production this requires a signed challenge from the provider wallet.
+    case "verify_wallet": {
+      // Real proof: the provider wallet must sign a PROVIDER_WALLET challenge.
+      if (!parsed.data.nonce || !parsed.data.signature) {
+        throw new AppError("VALIDATION_ERROR", "verify_wallet requires {nonce, signature} from a wallet challenge");
+      }
+      await consumeChallenge({
+        nonce: parsed.data.nonce,
+        address: provider.walletAddress,
+        signatureBase64: parsed.data.signature,
+      });
       walletVerifiedAt = new Date();
       break;
+    }
   }
   const updated = await db.provider.update({
     where: { id: provider.id },

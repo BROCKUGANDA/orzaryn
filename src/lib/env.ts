@@ -3,7 +3,14 @@ import { z } from "zod";
 
 const schema = z.object({
   DATABASE_URL: z.string().min(1),
-  SESSION_SECRET: z.string().min(16),
+  // Phase 2: reject known placeholders so a copied .env.example can't boot prod.
+  SESSION_SECRET: z
+    .string()
+    .min(16)
+    .refine(
+      (v) => !v.startsWith("change_me") && !v.includes("placeholder") && !v.includes("ci_ephemeral"),
+      "SESSION_SECRET must be a real random secret (≥16 chars), not a placeholder",
+    ),
   APP_ENV: z.enum(["development", "staging", "production"]).default("staging"),
   APP_URL: z.string().default("http://localhost:3000"),
   // Alchemy serves Solana mainnet-beta + devnet only; devnet USDC (faucet-issued) is the staging asset.
@@ -24,6 +31,26 @@ const schema = z.object({
   OUTBOX_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(20).default(5),
   SESSION_TTL_HOURS: z.coerce.number().int().default(24 * 7),
   CHALLENGE_TTL_MINUTES: z.coerce.number().int().default(10),
+  // ADR-009 multi-network gates. Mainnet is NEVER inferred from credentials:
+  // it requires an explicit opt-in (G11) plus per-network treasury config.
+  // NB: z.coerce.boolean() treats "false" as true — parse strings explicitly.
+  MAINNET_ENABLED: z
+    .union([z.boolean(), z.enum(["true", "false", "1", "0", "yes", "no"])])
+    .transform((v) => v === true || v === "true" || v === "1" || v === "yes")
+    .default(false),
+  PAYMENT_ASSETS: z.string().default("USDC"),
+  TREASURY_ADDRESS_SOLANA_MAINNET: z.string().optional(),
+  TREASURY_ADDRESS_SOLANA_DEVNET: z.string().optional(),
+  TREASURY_ADDRESS_ETHEREUM_MAINNET: z.string().optional(),
+  TREASURY_ADDRESS_ETHEREUM_SEPOLIA: z.string().optional(),
+  TREASURY_ADDRESS_BASE_MAINNET: z.string().optional(),
+  ALCHEMY_RPC_HOST_SOLANA_MAINNET: z.string().optional(),
+  ALCHEMY_RPC_HOST_SOLANA_DEVNET: z.string().optional(),
+  ALCHEMY_RPC_HOST_ETHEREUM_MAINNET: z.string().optional(),
+  ALCHEMY_RPC_HOST_ETHEREUM_SEPOLIA: z.string().optional(),
+  ALCHEMY_RPC_HOST_BASE_MAINNET: z.string().optional(),
+  // Phase 2: platform operators (comma-separated emails) for global powers.
+  PLATFORM_OPERATOR_EMAILS: z.string().optional(),
 });
 
 const parsed = schema.safeParse(process.env);

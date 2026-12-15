@@ -21,13 +21,14 @@ export function Money({
   const value = typeof minor === "bigint" ? minor : BigInt(minor);
   return (
     <span className={`orz-money ${muted ? "text-muted-foreground" : ""} ${className ?? ""}`}>
-      {formatFromMinor(value)} <span className="text-[0.78em] opacity-70">{asset}</span>
+      {formatFromMinor(value, asset)} <span className="text-[0.78em] opacity-70">{asset}</span>
     </span>
   );
 }
 
 const STATE_STYLES: Record<string, { label: string; cls: string }> = {
   // work order
+  DRAFT: { label: "Draft", cls: "bg-secondary text-secondary-foreground border-border" },
   PENDING_APPROVAL: { label: "Pending approval", cls: "bg-[var(--orz-amber-bg)] text-[var(--orz-amber)] border-[color-mix(in_srgb,var(--orz-amber)_35%,transparent)]" },
   APPROVED: { label: "Approved", cls: "bg-[var(--orz-accent-dim)]/15 text-[var(--orz-accent)] border-[color-mix(in_srgb,var(--orz-accent)_35%,transparent)]" },
   REJECTED: { label: "Rejected", cls: "bg-[var(--orz-red-bg)] text-[var(--orz-red)] border-[color-mix(in_srgb,var(--orz-red)_35%,transparent)]" },
@@ -50,6 +51,10 @@ const STATE_STYLES: Record<string, { label: string; cls: string }> = {
   OPEN: { label: "Open", cls: "bg-[var(--orz-red-bg)] text-[var(--orz-red)] border-[color-mix(in_srgb,var(--orz-red)_35%,transparent)]" },
   RESOLVED_BUYER: { label: "Resolved — buyer", cls: "bg-secondary text-secondary-foreground border-border" },
   RESOLVED_PROVIDER: { label: "Resolved — provider", cls: "bg-secondary text-secondary-foreground border-border" },
+  RESOLVED_SPLIT: { label: "Resolved — split", cls: "bg-secondary text-secondary-foreground border-border" },
+  LEDGER_ONLY: { label: "Ledger only", cls: "bg-secondary text-secondary-foreground border-border" },
+  PROGRAM: { label: "Onchain program", cls: "bg-[var(--orz-accent-dim)]/15 text-[var(--orz-accent)] border-[color-mix(in_srgb,var(--orz-accent)_35%,transparent)]" },
+  CUSTODIAL: { label: "Custodial sweep", cls: "bg-secondary text-secondary-foreground border-border" },
   NOT_REQUIRED: { label: "Auto-approved", cls: "bg-[var(--orz-accent-dim)]/15 text-[var(--orz-accent)] border-[color-mix(in_srgb,var(--orz-accent)_35%,transparent)]" },
   ISSUED: { label: "Issued", cls: "bg-secondary text-secondary-foreground border-border" },
   EXPIRED: { label: "Expired", cls: "bg-secondary text-muted-foreground border-border" },
@@ -85,6 +90,7 @@ export function HashChip({ hash, size = 8 }: { hash: string; size?: number }) {
       aria-label={`Copy ${hash}`}
     >
       {copied ? "copied" : display}
+      <span className="sr-only" role="status">{copied ? "Copied to clipboard" : ""}</span>
     </button>
   );
 }

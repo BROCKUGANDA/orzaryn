@@ -19,6 +19,11 @@ function sha256(s: string) {
 }
 
 async function main() {
+  // Phase 2: demo credentials may only be seeded outside production.
+  if (process.env.APP_ENV === "production") {
+    console.error("Refusing to seed demo credentials with APP_ENV=production.");
+    process.exit(1);
+  }
   console.log("== ORZARYN staging seed (DEMO DATA — TESTNET ONLY) ==");
 
   // ── users ──
@@ -58,7 +63,7 @@ async function main() {
       data: {
         orgId: org.id, name: "atlas-01", developer: "ACME AI Platform (DEMO)",
         description: "Demo procurement agent for staging walkthroughs.",
-        status: "ACTIVE", signerVerifiedAt: new Date(), createdBy: owner.id,
+        status: "ACTIVE", createdBy: owner.id, // Phase 2: no signer claim without a challenge
       },
     });
   }

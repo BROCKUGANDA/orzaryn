@@ -1,16 +1,14 @@
-// ORZARYN — health & capability endpoint (Stage 6/12/22). Reflects REAL status.
+// ORZARYN — health & capability endpoint (Stage 6/12/22, Phase 5).
+// Reflects REAL status including queue backlog age and checkpoint freshness.
+// Workers boot from instrumentation.ts ONLY (a GET must never mutate).
 import { db } from "@/lib/db";
-import { getChainProvider } from "@/lib/chain/alchemy-solana";
+import { getChainProvider } from "@/lib/chain";
 import { chainMode } from "@/lib/env";
 import { serialize } from "@/lib/errors";
-import { startWorkers } from "@/lib/events";
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
-  // lazy worker bootstrap (guarantees the pipeline runs even if instrumentation
-  // did not register in this runtime)
-  startWorkers();
   const started = Date.now();
   const checks: Record<string, { status: string; detail?: string }> = {};
 
@@ -34,15 +32,20 @@ export async function GET() {
     /* database check already reports */
   }
 
-  const recentCheckpoint = await db.eventCheckpoint
-    .findUnique({ where: { source: "inbox" } })
-    .catch(() => null);
+  const [recentCheckpoint, inboxBacklog, outboxBacklog] = await Promise.all([
+    db.eventCheckpoint.findUnique({ where: { source: "inbox" } }).catch(() => null),
+    db.webhookEvent.count({ where: { status: { in: ["PENDING", "FAILED", "PROCESSING"] } } }).catch(() => -1),
+    db.outboxEvent.count({ where: { status: { in: ["PENDING", "PROCESSING"] } } }).catch(() => -1),
+  ]);
+  const checkpointAgeMs = recentCheckpoint ? Date.now() - new Date(recentCheckpoint.cursor).getTime() : null;
   checks.worker = {
     status:
-      recentCheckpoint && Date.now() - new Date(recentCheckpoint.cursor).getTime() < 120_000
+      recentCheckpoint && checkpointAgeMs !== null && checkpointAgeMs < 120_000
         ? "up"
         : "starting",
-    detail: recentCheckpoint ? `last checkpoint ${recentCheckpoint.cursor}` : "no checkpoint yet",
+    detail: recentCheckpoint
+      ? `last checkpoint ${recentCheckpoint.cursor} (age ${checkpointAgeMs}ms); inbox backlog ${inboxBacklog}, outbox backlog ${outboxBacklog}`
+      : "no checkpoint yet",
   };
   const deadLetters = await db.webhookEvent.count({ where: { status: "DEAD" } }).catch(() => -1);
 
@@ -62,6 +65,7 @@ export async function GET() {
       paused,
       agentWalletSigning: caps.agentWalletSigning,
       deadLetters,
+      queue: { inboxBacklog, outboxBacklog, checkpointAgeMs },
       checks,
       latencyMs: Date.now() - started,
       time: new Date().toISOString(),

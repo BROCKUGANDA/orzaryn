@@ -1,13 +1,15 @@
 // ORZARYN — agent lifecycle (Stage 8): get + status transitions.
 // RULES: an agent cannot grant permissions to itself; revocation stops new
 // purchases immediately (enforced in policy engine + assertAgentCanPurchase).
+// Phase 2: set_signer requires a consumed AGENT_SIGNER challenge — an address
+// string alone never sets signerVerifiedAt.
 import { z } from "zod";
 import { api } from "@/lib/api";
 import { AppError, ok } from "@/lib/errors";
 import { requireOrgUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
-import { revokeUserSessions } from "@/lib/auth";
+import { consumeChallenge } from "@/lib/wallet";
 
 export const dynamic = "force-dynamic";
 
@@ -15,6 +17,8 @@ const patchSchema = z.object({
   action: z.enum(["activate", "suspend", "revoke", "set_signer"]),
   reason: z.string().max(300).optional(),
   signerAddress: z.string().min(32).max(50).optional(),
+  signerNonce: z.string().optional(),
+  signerSignature: z.string().optional(),
 });
 
 export const GET = api(async (ctx) => {
@@ -23,7 +27,7 @@ export const GET = api(async (ctx) => {
   const agent = await db.agent.findFirst({
     where: { id, orgId: p.orgId },
     include: {
-      apiKeys: { select: { keyId: true, status: true, lastUsedAt: true, createdAt: true } },
+      apiKeys: { select: { keyId: true, status: true, scopes: true, expiresAt: true, label: true, lastUsedAt: true, createdAt: true } },
       mandates: true,
       _count: { select: { workOrders: true } },
     },
@@ -67,13 +71,22 @@ export const PATCH = api(async (ctx) => {
       // immediate effect: revoke agent API keys and any sessions
       await db.apiKey.updateMany({ where: { agentId: agent.id, status: "ACTIVE" }, data: { status: "REVOKED", revokedAt: new Date() } });
       break;
-    case "set_signer":
+    case "set_signer": {
       if (!parsed.data.signerAddress) throw new AppError("VALIDATION_ERROR", "signerAddress required");
+      if (!parsed.data.signerNonce || !parsed.data.signerSignature) {
+        throw new AppError("VALIDATION_ERROR", "set_signer requires a verified AGENT_SIGNER challenge (signerNonce + signerSignature)");
+      }
+      await consumeChallenge({
+        nonce: parsed.data.signerNonce,
+        address: parsed.data.signerAddress,
+        signatureBase64: parsed.data.signerSignature,
+      });
       updated = await db.agent.update({
         where: { id: agent.id },
         data: { signerAddress: parsed.data.signerAddress, signerVerifiedAt: new Date() },
       });
       break;
+    }
   }
   await audit({
     orgId: p.orgId, actorType: "USER", actorId: p.userId,

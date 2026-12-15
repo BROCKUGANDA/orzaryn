@@ -1,13 +1,15 @@
-// ORZARYN — treasury (Stage 15): accounts, deposits (testnet), balances.
+// ORZARYN — treasury (Stage 15, Phase 4 honest deposits): accounts and
+// observed-on-chain deposits. MANUAL deposits no longer credit the balance:
+// they create a PaymentIntent and the balance moves only when the transfer
+// is observed on-chain at the required confirmation depth (payments.ts).
 import { z } from "zod";
 import { api } from "@/lib/api";
 import { AppError, ok } from "@/lib/errors";
 import { requireOrgUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
-import { parseToMinor, formatFromMinor } from "@/lib/money";
-import { post, ledgerIdempotencyKey } from "@/lib/ledger";
-import { getChainProvider } from "@/lib/chain/alchemy-solana";
+import { parseToMinor } from "@/lib/money";
+import { createPaymentIntent } from "@/lib/payments";
 import { env } from "@/lib/env";
 
 export const dynamic = "force-dynamic";
@@ -70,13 +72,15 @@ export const GET = api(async () => {
 
 const depositSchema = z.object({
   accountId: z.string().min(1),
-  amount: z.string().regex(/^\d+(\.\d{1,6})?$/),
+  amount: z.string().regex(/^\d+(\.\d+)?$/),
 });
 
 const accountSchema = z.object({
   action: z.literal("create_account"),
   label: z.string().min(2).max(60),
   address: z.string().min(32).max(50),
+  asset: z.string().min(1).max(16).optional(),
+  network: z.string().min(1).max(40).optional(),
 });
 
 export const POST = api(async (ctx) => {
@@ -93,8 +97,8 @@ export const POST = api(async (ctx) => {
         orgId: p.orgId,
         label: acct.data.label,
         address: acct.data.address,
-        asset: "USDC",
-        network: env.NETWORK,
+        asset: (acct.data.asset ?? "USDC").toUpperCase(),
+        network: acct.data.network ?? env.NETWORK,
       },
     });
     await audit({ orgId: p.orgId, actorType: "USER", actorId: p.userId, action: "treasury.account_created", resourceType: "treasury_account", resourceId: account.id, requestId: ctx.requestId });
@@ -105,36 +109,24 @@ export const POST = api(async (ctx) => {
   if (!parsed.success) throw new AppError("VALIDATION_ERROR", "Invalid treasury payload", parsed.error.flatten().fieldErrors);
   const account = await db.treasuryAccount.findFirst({ where: { id: parsed.data.accountId, orgId: p.orgId } });
   if (!account) throw new AppError("NOT_FOUND", "Treasury account not found");
-  const amount = parseToMinor(parsed.data.amount);
+  const amount = parseToMinor(parsed.data.amount, account.asset);
   if (amount <= 0n) throw new AppError("VALIDATION_ERROR", "Deposit must be positive");
 
-  // TESTNET ONLY (directive rule 5/7): this credits the ledger-tracked balance and
-  // records the chain reference (DEMO or live testnet signature). Never mainnet.
-  const chain = getChainProvider();
-  const submit = await chain.submitTransaction(Buffer.from(`treasury-deposit:${account.id}:${amount}`).toString("base64"));
-  const tx = await db.treasuryTx.create({
-    data: {
-      accountId: account.id,
-      type: "DEPOSIT",
-      amount,
-      txSignature: submit.reference,
-      status: "CONFIRMED",
-      sourceType: "MANUAL",
-      createdBy: p.userId,
-    },
-  });
-  await db.treasuryAccount.update({ where: { id: account.id }, data: { trackBalance: { increment: amount } } });
-  await post({
+  // Phase 4: NO balance credit here. Create a payment intent; the worker
+  // (syncPaymentIntents) credits the treasury only after observing the
+  // on-chain transfer at the required confirmation depth.
+  const intent = await createPaymentIntent({
     orgId: p.orgId,
-    entryType: "ESCROWED", // deposit increases deployable funds; tracked separately in treasury account
-    direction: "DEBIT",
-    account: `org:${p.orgId}:treasury`,
-    amount,
-    sourceType: "TREASURY_TX",
-    sourceId: tx.id,
-    memo: `Deposit ${formatFromMinor(amount)} USDC (${submit.mode === "demo" ? "DEMO reference" : "testnet"}) — TESTNET ONLY`,
-    idempotencyKey: ledgerIdempotencyKey(["DEPOSIT", tx.id]),
+    asset: account.asset,
+    network: account.network,
+    amountMinor: amount,
+    treasuryAccountId: account.id,
+    createdBy: p.userId,
+    memo: `Treasury deposit to ${account.label}`,
   });
-  await audit({ orgId: p.orgId, actorType: "USER", actorId: p.userId, action: "treasury.deposit", resourceType: "treasury_tx", resourceId: tx.id, metadata: { amount: amount.toString(), reference: submit.reference, simulated: submit.simulated }, requestId: ctx.requestId });
-  return ok({ tx, reference: submit.reference, simulated: submit.simulated });
+  await audit({ orgId: p.orgId, actorType: "USER", actorId: p.userId, action: "treasury.deposit_requested", resourceType: "payment_intent", resourceId: intent.publicId, metadata: { amount: amount.toString(), asset: account.asset, network: account.network }, requestId: ctx.requestId });
+  return ok({
+    intent: { publicId: intent.publicId, amount: intent.amount, asset: intent.asset, network: intent.network, destinationAddress: intent.destinationAddress, status: intent.status, expiresAt: intent.expiresAt },
+    note: "Send the exact amount to destinationAddress; the treasury balance updates automatically once the transfer is observed on-chain.",
+  }, { status: 201 });
 });

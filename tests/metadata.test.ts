@@ -3,7 +3,7 @@
 // string | URL | {url} object crashes every SSR render with
 // "Cannot read properties of null (reading 'pathname')".
 import { describe, it, expect } from "bun:test";
-import { metadata } from "../src/app/layout";
+import { metadata } from "../src/app/metadata";
 
 import { resolveAlternates } from "next/dist/lib/metadata/resolvers/resolve-basics.js";
 import { resolveOpenGraph } from "next/dist/lib/metadata/resolvers/resolve-opengraph.js";

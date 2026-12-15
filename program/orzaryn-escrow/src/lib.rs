@@ -1,9 +1,11 @@
 //! ORZARYN escrow program — Anchor (Stage 13)
 //!
-//! ⚠️ STATUS: UNCOMPILED — the build environment has no Rust/Solana/Anchor
-//! toolchain (ADR-003). This source has NOT been compiled, tested on-chain, or
-//! audited. Do not deploy to ANY cluster without compilation, `anchor test`,
-//! independent security review, and explicit principal authorisation.
+//! ⚠️ STATUS: compiled (SBF .so in target/deploy) and smoke-tested on a local
+//! validator (2026-11-07). The behavioural suite has NOT yet run green and
+//! there has been NO independent audit. Do not deploy to ANY cluster without
+//! the behavioural suite passing, independent security review, and explicit
+//! principal authorisation. (Phase 4 hardening: mandate/agent binding,
+//! committed_total accounting, pinned fee/provider ATAs, restricted disputes.)
 //!
 //! Design notes (enforced here, mirrored offchain):
 //! - Canonical USDC mint is fixed at platform init; every token transfer validates it.
@@ -115,6 +117,12 @@ pub mod orzaryn_escrow {
         terms_hash: [u8; 32],
         delivery_deadline: i64,
     ) -> Result<()> {
+        // Phase 4 hardening: the signer MUST be the mandate's bound agent.
+        require_keys_eq!(
+            ctx.accounts.agent_authority.key(),
+            ctx.accounts.mandate.agent_authority,
+            OrzError::Unauthorized
+        );
         let m = &ctx.accounts.mandate;
         require!(!m.revoked, OrzError::MandateRevoked);
         require!(Clock::get()?.unix_timestamp < m.expires_at, OrzError::MandateExpired);
@@ -134,6 +142,10 @@ pub mod orzaryn_escrow {
                 );
             }
         }
+        // Phase 4 hardening: actually ACCOUNT the commitment (was checked
+        // but never incremented — aggregate budget was bypassable).
+        let m = &mut ctx.accounts.mandate;
+        m.committed_total = m.committed_total.checked_add(amount).ok_or(OrzError::Overflow)?;
         let p = &mut ctx.accounts.platform;
         p.work_order_nonce = p.work_order_nonce.checked_add(1).ok_or(OrzError::Overflow)?;
         let w = &mut ctx.accounts.work_order;
@@ -302,7 +314,17 @@ pub mod orzaryn_escrow {
     }
 
     /// 12. Dispute — freezes settlement until resolve/refund path (Stage 13 #12).
+    /// Phase 4 hardening: only the buyer authority, the provider of record,
+    /// or the platform authority (arbitrator) may open a dispute — a random
+    /// signer can no longer grief-freeze funded escrows.
     pub fn open_dispute(ctx: Context<OpenDispute>, _work_order_id: u64, reason_hash: [u8; 32]) -> Result<()> {
+        let disputer = ctx.accounts.disputer.key();
+        require!(
+            disputer == ctx.accounts.organisation.authority
+                || disputer == ctx.accounts.provider_record.authority
+                || disputer == ctx.accounts.platform.authority,
+            OrzError::Unauthorized
+        );
         let w = &mut ctx.accounts.work_order;
         require!(
             w.state == WorkOrderState::Funded
@@ -542,10 +564,20 @@ pub struct BuyerRelease<'info> {
     pub dispute: Option<Account<'info, Dispute>>,
     #[account(mut, token::mint = platform.usdc_mint, token::authority = work_order)]
     pub escrow_token_account: Box<Account<'info, TokenAccount>>,
-    #[account(mut, token::mint = platform.usdc_mint)]
+    // Phase 4 hardening: provider/fee destinations are PINNED — the provider
+    // ATA is derived from the provider record's authority; the fee ATA from
+    // the platform authority. Funds can no longer be diverted to arbitrary
+    // mint-correct accounts by the caller.
+    #[account(mut, token::mint = platform.usdc_mint, constraint =
+        provider_token_account.key() == get_associated_token_address(&provider_record.authority, &platform.usdc_mint)
+        @ OrzError::WrongDestination)]
     pub provider_token_account: Box<Account<'info, TokenAccount>>,
-    #[account(mut, token::mint = platform.usdc_mint)]
+    #[account(mut, token::mint = platform.usdc_mint, constraint =
+        fee_token_account.key() == get_associated_token_address(&platform.authority, &platform.usdc_mint)
+        @ OrzError::WrongDestination)]
     pub fee_token_account: Box<Account<'info, TokenAccount>>,
+    /// Provider record for this work order (approved; binds the destination).
+    pub provider_record: Account<'info, ProviderRecord>,
     #[account(mut, token::mint = platform.usdc_mint)]
     pub treasury_token_account: Box<Account<'info, TokenAccount>>,
     #[account(constraint = buyer_authority.key() == organisation.authority @ OrzError::Unauthorized)]
@@ -556,9 +588,13 @@ pub struct BuyerRelease<'info> {
 #[derive(Accounts)]
 #[instruction(work_order_id: u64)]
 pub struct OpenDispute<'info> {
+    pub platform: Account<'info, Platform>,
+    pub organisation: Account<'info, Organisation>,
     #[account(has_one = mandate)]
     pub work_order: Account<'info, WorkOrder>,
     pub mandate: Account<'info, Mandate>,
+    /// Provider of record (its authority may open disputes).
+    pub provider_record: Account<'info, ProviderRecord>,
     #[account(init, payer = disputer, space = 8 + 32 + 32 + 32 + 1, seeds = [b"dispute", work_order.key().as_ref()], bump)]
     pub dispute: Account<'info, Dispute>,
     #[account(mut)]
@@ -648,4 +684,6 @@ pub enum OrzError {
     RefundRequiresDisputeOrDeadline,
     #[msg("Net amount after fee must be > 0")]
     NetZero,
+    #[msg("Destination token account is not the pinned provider/fee ATA")]
+    WrongDestination,
 }

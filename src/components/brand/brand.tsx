@@ -48,3 +48,25 @@ export function LogoHorizontal({ size = 22 }: { size?: number }) {
     </span>
   );
 }
+
+/** Phase 6: stacked lockup (emblem above wordmark) + app icon tile. */
+export function LogoStacked({ size = 48 }: { size?: number }) {
+  return (
+    <span className="inline-flex flex-col items-center gap-2">
+      <Emblem size={size} />
+      <Wordmark size={Math.round(size * 0.42)} />
+    </span>
+  );
+}
+
+export function AppIcon({ size = 32 }: { size?: number }) {
+  return (
+    <span
+      className="inline-flex items-center justify-center rounded-[22%]"
+      style={{ width: size, height: size, background: "var(--orza-obsidian, #0B1320)" }}
+      aria-hidden="true"
+    >
+      <Emblem size={Math.round(size * 0.72)} />
+    </span>
+  );
+}

@@ -1,0 +1,7 @@
+# ORZARYN — ORZARYN_BLOCKCHAIN_SECURITY.md
+**Status: DEMO / LEDGER-ONLY — NOT MAINNET READY** · Updated 2026-11-07 · Sources: `prisma/schema.prisma` (29 models, 528 lines), `src/lib/*`, `docs/status/*.md`, `program/orzaryn-escrow/` (compiled, localnet smoke only, unaudited — Gate G2 BLOCKED).
+**Honest rule:** anything marked DEMO/LEDGER-ONLY must not be presented as live onchain settlement. Alchemy = solana-devnet read path LIVE VERIFIED; Agent Wallet signing UNVERIFIED (ADR-007); escrow submission fails closed to `LEDGER-ONLY:` refs.
+
+Program: `orzaryn_escrow`, ID `orZk41HX7uemYZK66UZU6xJeMbeiWdo9Cmb7C8x7kNu`, Anchor 0.30.x, compiled SBF 340KB, localnet smoke TEST_EXIT 0 (genesis-embed, BPF ownership). Fixes applied: valid base58 ID, `ctx.bumps.treasury`, `init-if-needed`, mint as first-class account, `ProviderAction` binds `provider_record.authority==provider_authority.key()`, PDA signer borrow restructure.
+NOT done: behavioural suite (README §2–3), cargo fuzz, independent audit → **G2 BLOCKED, never deploy beyond localnet, app flows LEDGER-ONLY**.
+Alchemy: solana-devnet only (testnet domain does not exist; mint `4zMMC9…` = Circle devnet USDC). Read probe live verified (getHealth/getSlot/token accounts). Submit: real tx → sendTransaction maxRetries:0 + signature-status probe, no blind rebroadcast; descriptors → LEDGER-ONLY fail-closed. Agent Wallet UNVERIFIED ADR-007/G3. Webhook secret unset SF-4.

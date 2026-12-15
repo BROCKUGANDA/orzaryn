@@ -6,10 +6,12 @@ import { env, chainMode } from "../env";
 import { logger } from "../logger";
 import { CircuitBreaker, retry, withTimeout } from "../reliability";
 import { hmac, safeEqualHex } from "../crypto";
+import { assetOnNetwork, rpcHostFor } from "./registry";
 import type {
   ChainCapabilities,
   ChainHealth,
   ChainProvider,
+  DepositObservation,
   SignatureStatus,
   SubmitResult,
 } from "./provider";
@@ -19,12 +21,18 @@ const TIMEOUT_MS = 10_000;
 
 export class AlchemySolanaProvider implements ChainProvider {
   readonly name = "alchemy-solana";
-  readonly network = env.NETWORK;
-  breaker = new CircuitBreaker("alchemy-solana", 4, 15_000);
+  readonly network: string;
+  breaker: CircuitBreaker;
+
+  constructor(network: string = env.NETWORK) {
+    this.network = network;
+    this.breaker = new CircuitBreaker(`alchemy-solana:${network}`, 4, 15_000);
+  }
 
   private get rpcUrl(): string | null {
     if (chainMode !== "live" || !env.ALCHEMY_API_KEY) return null;
-    return `${env.ALCHEMY_RPC_HOST}/${env.ALCHEMY_API_KEY}`;
+    const host = rpcHostFor(this.network) ?? env.ALCHEMY_RPC_HOST;
+    return `${host}/${env.ALCHEMY_API_KEY}`;
   }
 
   private async rpc<T>(method: string, params: unknown[]): Promise<T> {
@@ -151,6 +159,83 @@ export class AlchemySolanaProvider implements ChainProvider {
     if (!signatureHeader) return false;
     const expected = hmac(env.ALCHEMY_WEBHOOK_SECRET, rawBody);
     return signatureHeader.length === expected.length && safeEqualHex(signatureHeader, expected);
+  }
+
+  /**
+   * ADR-009: inbound SPL/native transfers to an address, from its recent
+   * signature history. Only transfers of the requested asset are returned.
+   * Throws in demo mode so payment intents fail closed.
+   */
+  async scanIncomingDeposits(opts: {
+    address: string;
+    asset: string;
+    fromBlock?: number;
+  }): Promise<DepositObservation[]> {
+    if (!this.rpcUrl) throw new Error("demo_mode");
+    const assetDef = assetOnNetwork(this.network, opts.asset);
+    if (!assetDef) throw new Error(`unsupported_asset:${opts.asset}`);
+
+    const sigs = await this.rpcWithRetry<
+      { signature: string; slot: number; err: unknown }[]
+    >("getSignaturesForAddress", [opts.address, { limit: 100 }]);
+    const out: DepositObservation[] = [];
+
+    for (const sig of sigs ?? []) {
+      if (sig.err) continue;
+      if (opts.fromBlock !== undefined && sig.slot < opts.fromBlock) continue;
+      const tx = await this.rpcWithRetry<{
+        meta?: {
+          preTokenBalances?: { owner?: string; mint?: string; uiTokenAmount?: { amount: string } }[];
+          postTokenBalances?: { owner?: string; mint?: string; uiTokenAmount?: { amount: string } }[];
+          preBalances?: number[];
+          postBalances?: number[];
+        } | null;
+        transaction?: { message?: { accountKeys?: { pubkey?: string }[] | string[] } };
+      } | null>("getTransaction", [
+        sig.signature,
+        { encoding: "jsonParsed", maxSupportedTransactionVersion: 0 },
+      ]).catch(() => null);
+      if (!tx?.meta) continue;
+
+      const keys: string[] = (tx.transaction?.message?.accountKeys ?? []).map((k) =>
+        typeof k === "string" ? k : (k.pubkey ?? ""),
+      );
+
+      if (assetDef.mint) {
+        // SPL token: net change of the mint's balance owned by `address`.
+        const pre = (tx.meta.preTokenBalances ?? [])
+          .filter((b) => b.owner === opts.address && b.mint === assetDef.mint)
+          .reduce((s, b) => s + BigInt(b.uiTokenAmount?.amount ?? "0"), 0n);
+        const post = (tx.meta.postTokenBalances ?? [])
+          .filter((b) => b.owner === opts.address && b.mint === assetDef.mint)
+          .reduce((s, b) => s + BigInt(b.uiTokenAmount?.amount ?? "0"), 0n);
+        const delta = post - pre;
+        if (delta > 0n) {
+          out.push({
+            txRef: sig.signature,
+            amountMinor: delta,
+            blockRef: String(sig.slot),
+            from: keys.find((k) => k !== opts.address) ?? "",
+          });
+        }
+      } else {
+        // Native SOL: balance increase of the fee payer account at `address`.
+        const idx = keys.indexOf(opts.address);
+        if (idx < 0) continue;
+        const pre = BigInt(tx.meta.preBalances?.[idx] ?? 0);
+        const post = BigInt(tx.meta.postBalances?.[idx] ?? 0);
+        const delta = post - pre;
+        if (delta > 0n) {
+          out.push({
+            txRef: sig.signature,
+            amountMinor: delta,
+            blockRef: String(sig.slot),
+            from: keys.find((k) => k !== opts.address) ?? "",
+          });
+        }
+      }
+    }
+    return out;
   }
 
   capabilities(): ChainCapabilities {

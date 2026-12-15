@@ -43,6 +43,18 @@ export interface SubmitResult {
   note?: string;
 }
 
+/** One observed inbound transfer (ADR-009 payment-intent matching). */
+export interface DepositObservation {
+  /** Chain transaction reference (signature / hash). Empty string = unusable. */
+  txRef: string;
+  /** Amount in asset minor units. */
+  amountMinor: bigint;
+  /** Block height or slot as a string (decimal on Solana, hex on EVM). */
+  blockRef: string;
+  /** Sender address (lowercased on EVM). */
+  from: string;
+}
+
 export interface ChainProvider {
   readonly name: string;
   readonly network: string;
@@ -55,4 +67,11 @@ export interface ChainProvider {
   submitTransaction(base64Tx: string): Promise<SubmitResult>;
   verifyWebhookSignature(rawBody: string, signatureHeader: string | null): boolean;
   capabilities(): ChainCapabilities;
+  /** ADR-009: enumerate inbound transfers to an address for payment-intent matching.
+   *  Throw in demo mode; callers must fail closed (never credit on trust). */
+  scanIncomingDeposits(opts: {
+    address: string;
+    asset: string;
+    fromBlock?: number;
+  }): Promise<DepositObservation[]>;
 }

@@ -88,7 +88,20 @@ export function api(handler: Handler, opts?: { permission?: Permission; limit?: 
   };
 }
 
-/** Idempotency guard for financial POSTs (Stage 19). */
+function principalIdOf(ctx: ApiContext): string | null {
+  if (!ctx.principal) return null;
+  return ctx.principal.kind === "AGENT"
+    ? ctx.principal.agentId
+    : ctx.principal.kind === "USER"
+      ? ctx.principal.userId
+      : ctx.principal.providerId;
+}
+
+/**
+ * Idempotency guard for financial POSTs (Stage 19, hardened Phase 2).
+ * Scoped by (principalId, key) per the ADR-009 migration; honours expiry;
+ * a concurrent duplicate returns the stored result instead of a 500.
+ */
 export async function idempotentGuard(
   ctx: ApiContext,
   endpoint: string,
@@ -97,32 +110,53 @@ export async function idempotentGuard(
   const key = ctx.req.headers.get("idempotency-key");
   if (!key) return { replay: false };
   if (!ctx.principal) throw new AppError("UNAUTHENTICATED", "Authentication required for idempotent calls");
-  const principalId = ctx.principal.kind === "AGENT" ? ctx.principal.agentId : ctx.principal.kind === "USER" ? ctx.principal.userId : ctx.principal.providerId;
+  const principalId = principalIdOf(ctx)!;
   const requestHash = sha256(JSON.stringify(payload ?? {}));
-  const existing = await db.idempotencyKey.findUnique({ where: { key } });
-  if (existing && existing.requestHash === requestHash && existing.responseStatus) {
-    return { replay: true, previous: { status: existing.responseStatus, body: existing.responseBody ?? "" } };
+  const where = { principalId_key: { principalId, key } };
+
+  const existing = await db.idempotencyKey.findUnique({ where });
+  if (existing && existing.expiresAt > new Date()) {
+    if (existing.requestHash === requestHash && existing.responseStatus) {
+      return { replay: true, previous: { status: existing.responseStatus, body: existing.responseBody ?? "" } };
+    }
+    if (existing.requestHash !== requestHash) {
+      throw new AppError("IDEMPOTENCY_REPLAY", "Idempotency key reused with a different payload");
+    }
+    // Same payload, first execution still in flight: fail closed with a
+    // retryable conflict rather than executing twice.
+    throw new AppError("PAYMENT_PENDING", "Duplicate request is still being processed");
   }
-  if (existing && existing.requestHash !== requestHash) {
-    throw new AppError("IDEMPOTENCY_REPLAY", "Idempotency key reused with a different payload");
+  if (existing) {
+    // Expired row: reclaim it for this principal.
+    await db.idempotencyKey.delete({ where: { id: existing.id } }).catch(() => {});
   }
-  await db.idempotencyKey.create({
-    data: {
-      key,
-      endpoint,
-      requestHash,
-      principalId,
-      expiresAt: new Date(Date.now() + 24 * 3_600_000),
-    },
-  });
+  try {
+    await db.idempotencyKey.create({
+      data: {
+        key,
+        endpoint,
+        requestHash,
+        principalId,
+        expiresAt: new Date(Date.now() + 24 * 3_600_000),
+      },
+    });
+  } catch {
+    // Lost a concurrent-create race: re-read and replay if complete.
+    const raced = await db.idempotencyKey.findUnique({ where });
+    if (raced && raced.requestHash === requestHash && raced.responseStatus) {
+      return { replay: true, previous: { status: raced.responseStatus, body: raced.responseBody ?? "" } };
+    }
+    throw new AppError("PAYMENT_PENDING", "Duplicate request is being processed concurrently");
+  }
   return { replay: false };
 }
 
 export async function idempotentStore(ctx: ApiContext, status: number, data: unknown) {
   const key = ctx.req.headers.get("idempotency-key");
-  if (!key) return;
+  const principalId = principalIdOf(ctx);
+  if (!key || !principalId) return;
   await db.idempotencyKey.update({
-    where: { key },
+    where: { principalId_key: { principalId, key } },
     data: { responseStatus: status, responseBody: JSON.stringify(data) },
   }).catch(() => {});
 }

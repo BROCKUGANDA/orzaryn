@@ -69,3 +69,10 @@ scripts/video/concat.txt
 # video tooling scratch
 .video_agent/
 cfr-Scenes.csv
+
+# local agent state (taste/plans) — never commit
+.commandcode/
+
+# python cache
+__pycache__/
+*.pyc

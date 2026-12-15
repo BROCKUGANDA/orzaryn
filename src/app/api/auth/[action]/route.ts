@@ -1,7 +1,7 @@
-// ORZARYN — auth endpoints: signup | login | logout | switch-org (POST), me (GET)
+// ORZARYN — auth endpoints: signup | login | logout | switch-org | change-password (POST), me (GET)
 import { api } from "@/lib/api";
 import { AppError, ok } from "@/lib/errors";
-import { endSession, loginUser, resolvePrincipal, setActiveOrg, startSession, signUpUser } from "@/lib/auth";
+import { changePassword, endSession, loginUser, resolvePrincipal, setActiveOrg, startSession, signUpUser } from "@/lib/auth";
 import { audit } from "@/lib/audit";
 import { db } from "@/lib/db";
 import { permissionsOf } from "@/lib/rbac";
@@ -21,12 +21,21 @@ export const POST = api(
     if (action === "signup") {
       const b = await ctx.body<{ email: string; name: string; password: string }>();
       const user = await signUpUser(b);
+      // Phase 2 anti-enumeration: an existing email returns the same generic
+      // acknowledgement and NO session is started for it.
+      if ("_stealth" in user && user._stealth) {
+        return ok({ user: { id: user.id, email: user.email, name: user.name } });
+      }
       await startSession(user.id, { ip, userAgent: ctx.req.headers.get("user-agent") ?? undefined });
       await audit({ actorType: "USER", actorId: user.id, action: "auth.signup", resourceType: "user", resourceId: user.id, ip, requestId: ctx.requestId });
       return ok({ user: { id: user.id, email: user.email, name: user.name } });
     }
     if (action === "login") {
       const b = await ctx.body<{ email: string; password: string }>();
+      // Per-account throttle in addition to per-IP (Phase 2).
+      const emailKey = `auth-acct:${(b.email ?? "").toLowerCase()}`;
+      const acct = rateLimit(emailKey, { capacity: 5, refillPerMinute: 5 });
+      if (!acct.allowed) throw new AppError("RATE_LIMITED", "Too many attempts for this account; try again shortly");
       const user = await loginUser(b);
       const memberships = await db.membership.findMany({ where: { userId: user.id } });
       const activeOrgId = memberships.length === 1 ? memberships[0].orgId : null;
@@ -54,6 +63,14 @@ export const POST = api(
         where: { userId_orgId: { userId: p.userId, orgId: b.orgId } },
       });
       return ok({ orgId: b.orgId, role: membership?.role ?? null });
+    }
+    if (action === "change-password") {
+      const p = await resolvePrincipal();
+      if (!p || p.kind !== "USER") throw new AppError("UNAUTHENTICATED", "Sign-in required");
+      const b = await ctx.body<{ currentPassword: string; newPassword: string }>();
+      await changePassword(p.userId, b.currentPassword, b.newPassword);
+      await audit({ orgId: p.orgId, actorType: "USER", actorId: p.userId, action: "auth.password_changed", resourceType: "user", resourceId: p.userId, ip, requestId: ctx.requestId });
+      return ok({ changed: true });
     }
     throw new AppError("NOT_FOUND", "Unknown auth action");
   },

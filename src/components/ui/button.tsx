@@ -22,10 +22,11 @@ const buttonVariants = cva(
         link: "text-primary underline-offset-4 hover:underline",
       },
       size: {
-        default: "h-9 px-4 py-2 has-[>svg]:px-3",
-        sm: "h-8 rounded-md gap-1.5 px-3 has-[>svg]:px-2.5",
-        lg: "h-10 rounded-md px-6 has-[>svg]:px-4",
-        icon: "size-9",
+        // Phase 6: 44px minimum touch targets (spec §16.4/§16.10 a11y).
+        default: "min-h-11 px-4 py-2 has-[>svg]:px-3",
+        sm: "min-h-11 rounded-md gap-1.5 px-3 has-[>svg]:px-2.5",
+        lg: "min-h-11 rounded-md px-6 has-[>svg]:px-4",
+        icon: "size-11",
       },
     },
     defaultVariants: {

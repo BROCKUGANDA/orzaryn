@@ -10,7 +10,7 @@ import { post, ledgerIdempotencyKey } from "@/lib/ledger";
 import { assertSettlementSafety } from "@/lib/settlement-safety";
 import { audit } from "@/lib/audit";
 import { receiptPublicId } from "@/lib/ids";
-import { getChainProvider } from "@/lib/chain/alchemy-solana";
+import { getChainProvider } from "@/lib/chain";
 import { env } from "@/lib/env";
 
 export const dynamic = "force-dynamic";
@@ -53,9 +53,19 @@ export const POST = api(async (ctx) => {
     return new Response(guard.previous.body, { status: guard.previous.status, headers: { "content-type": "application/json" } });
   }
 
-  const amount = parseToMinor(parsed.data.amount);
+  const amount = parseToMinor(parsed.data.amount, wo.asset);
   if (amount <= 0n) throw new AppError("VALIDATION_ERROR", "Milestone amount must be positive");
   if (amount > wo.amount) throw new AppError("VALIDATION_ERROR", "Milestone amount exceeds work-order amount");
+  // Phase 3 invariant: the SUM of milestone amounts may never exceed the
+  // work-order amount (partial releases must stay within escrow).
+  const existingSum = await db.milestone.aggregate({
+    _sum: { amount: true },
+    where: { workOrderId: wo.id },
+  });
+  const sumSoFar = (existingSum._sum.amount ?? 0n) as bigint;
+  if (sumSoFar + amount > wo.amount) {
+    throw new AppError("VALIDATION_ERROR", `Milestone sum would exceed work-order amount (${sumSoFar} + ${amount} > ${wo.amount})`);
+  }
 
   const milestone = await db.milestone.create({
     data: {
@@ -103,7 +113,7 @@ export const PUT = api(async (ctx) => {
     // Safety gate (partial-release scope)
     await assertSettlementSafety({ workOrderId: wo.id, action: "milestone_release", amountMinor: m.amount });
 
-    const chain = getChainProvider();
+    const chain = getChainProvider(wo.network);
     const feeBps = env.PLATFORM_FEE_BPS;
     const fee = (m.amount * BigInt(feeBps)) / 10000n;
     const net = m.amount - fee;

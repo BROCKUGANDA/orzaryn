@@ -9,10 +9,14 @@ import { sessionToken, sha256, signValue, unsignValue, verifyPassword, hashPassw
 
 export const SESSION_COOKIE = "orz_session";
 
+// scrypt hash of a throwaway password (hex salt/key, matching verifyPassword),
+// used only for timing equalisation on unknown-email logins.
+const DUMMY_PASSWORD_HASH = `scrypt$${"00".repeat(16)}$${"00".repeat(64)}`;
+
 export type Principal =
   | { kind: "USER"; userId: string; email: string; name: string; orgId: string | null; role: string | null }
-  | { kind: "AGENT"; agentId: string; orgId: string; name: string; status: string }
-  | { kind: "PROVIDER"; providerId: string; name: string; status: string };
+  | { kind: "AGENT"; agentId: string; orgId: string; name: string; status: string; scopes: string[] }
+  | { kind: "PROVIDER"; providerId: string; name: string; status: string; scopes: string[] };
 
 // ── users ────────────────────────────────────────────────────────────────────
 
@@ -21,19 +25,43 @@ export async function signUpUser(input: { email: string; name: string; password:
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new AppError("VALIDATION_ERROR", "Invalid email");
   if (input.password.length < 10) throw new AppError("VALIDATION_ERROR", "Password must be at least 10 characters");
   const existing = await db.user.findUnique({ where: { email } });
-  if (existing) throw new AppError("CONFLICT", "An account with this email already exists");
+  if (existing) {
+    // Phase 2 anti-enumeration: never reveal whether the account exists.
+    // The route returns a generic acknowledgement either way.
+    return { ...existing, _stealth: true } as typeof existing & { _stealth: boolean };
+  }
   const user = await db.user.create({
     data: { email, name: input.name.trim(), passwordHash: await hashPassword(input.password) },
   });
   return user;
 }
 
+const MAX_FAILED_LOGINS = 5;
+
 export async function loginUser(input: { email: string; password: string }) {
   const email = input.email.trim().toLowerCase();
   const user = await db.user.findUnique({ where: { email } });
-  if (!user || user.status !== "ACTIVE") throw new AppError("UNAUTHENTICATED", "Invalid credentials");
+  if (!user) {
+    // Dummy compare so unknown emails take the same time as a wrong password
+    // (blunts account-enumeration timing oracles).
+    await verifyPassword(input.password, DUMMY_PASSWORD_HASH).catch(() => false);
+    throw new AppError("UNAUTHENTICATED", "Invalid credentials");
+  }
+  if (user.status === "LOCKED") throw new AppError("UNAUTHENTICATED", "Account is locked; contact an administrator");
+  if (user.status !== "ACTIVE") throw new AppError("UNAUTHENTICATED", "Invalid credentials");
   const okPw = await verifyPassword(input.password, user.passwordHash);
-  if (!okPw) throw new AppError("UNAUTHENTICATED", "Invalid credentials");
+  if (!okPw) {
+    const failedLogins = user.failedLogins + 1;
+    const locked = failedLogins >= MAX_FAILED_LOGINS;
+    await db.user.update({
+      where: { id: user.id },
+      data: { failedLogins, status: locked ? "LOCKED" : user.status },
+    });
+    throw new AppError(
+      "UNAUTHENTICATED",
+      locked ? "Account locked after repeated failed attempts" : "Invalid credentials",
+    );
+  }
   await db.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date(), failedLogins: 0 } });
   return user;
 }
@@ -76,6 +104,29 @@ export async function endSession() {
 
 export async function revokeUserSessions(userId: string) {
   await db.session.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: new Date() } });
+}
+
+/** Phase 2: authenticated password change; revokes every other session. */
+export async function changePassword(userId: string, currentPassword: string, newPassword: string) {
+  const user = await db.user.findUnique({ where: { id: userId } });
+  if (!user) throw new AppError("UNAUTHENTICATED", "Invalid credentials");
+  const okPw = await verifyPassword(currentPassword, user.passwordHash);
+  if (!okPw) throw new AppError("UNAUTHENTICATED", "Current password is incorrect");
+  if (newPassword.length < 10) throw new AppError("VALIDATION_ERROR", "Password must be at least 10 characters");
+  await db.user.update({ where: { id: userId }, data: { passwordHash: await hashPassword(newPassword) } });
+  // Keep the current session; revoke all others.
+  const jar = await cookies();
+  const raw = jar.get(SESSION_COOKIE)?.value;
+  const currentToken = raw ? unsignValue(raw) : null;
+  const hash = currentToken ? sha256(currentToken) : null;
+  if (hash) {
+    await db.session.updateMany({
+      where: { userId, revokedAt: null, tokenHash: { not: hash } },
+      data: { revokedAt: new Date() },
+    });
+  } else {
+    await revokeUserSessions(userId);
+  }
 }
 
 async function userFromCookies(): Promise<Principal | null> {
@@ -125,6 +176,7 @@ export async function agentFromApiKey(rawKey: string | null): Promise<Principal 
   const secret = rawKey.slice(dot + 1);
   const record = await db.apiKey.findUnique({ where: { keyId }, include: { agent: true } });
   if (!record || record.status !== "ACTIVE" || record.agent.status === "REVOKED") return null;
+  if (record.expiresAt && record.expiresAt.getTime() < Date.now()) return null;
   if (sha256(secret) !== record.secretHash) return null;
   await db.apiKey.update({ where: { id: record.id }, data: { lastUsedAt: new Date() } });
   return {
@@ -133,10 +185,13 @@ export async function agentFromApiKey(rawKey: string | null): Promise<Principal 
     orgId: record.agent.orgId,
     name: record.agent.name,
     status: record.agent.status,
+    scopes: record.scopes.split(",").map((s) => s.trim()).filter(Boolean),
   };
 }
 
-// ── providers (portal sessions reuse user sessions + provider claim) ─────────
+// ── providers ────────────────────────────────────────────────────────────────
+// Provider principals resolve ONLY via provider-auth.ts (scoped API keys).
+// The legacy x-orz-provider header claim is deleted (SF-3).
 
 export async function resolvePrincipal(): Promise<Principal | null> {
   const user = await userFromCookies();

@@ -19,6 +19,10 @@ export function disputePublicId(): string {
   return `DP-${randomBytes(3).toString("hex").toUpperCase()}`;
 }
 
+export function paymentPublicId(): string {
+  return `PI-${randomBytes(3).toString("hex").toUpperCase()}`;
+}
+
 export function apiKeyId(): string {
   return `ozk_${randomBytes(8).toString("hex")}`;
 }

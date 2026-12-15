@@ -5,6 +5,8 @@ import { AppError, ok } from "@/lib/errors";
 import { requireOrgUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
+import { consumeChallenge } from "@/lib/wallet";
+import { roleHas } from "@/lib/rbac";
 
 export const dynamic = "force-dynamic";
 
@@ -13,6 +15,10 @@ const registerSchema = z.object({
   developer: z.string().min(1).max(80),
   description: z.string().max(500).optional(),
   signerAddress: z.string().min(32).max(50).optional(),
+  // Phase 2: a signer address only counts as verified with a consumed
+  // AGENT_SIGNER challenge (nonce + signature over the canonical message).
+  signerNonce: z.string().optional(),
+  signerSignature: z.string().optional(),
 });
 
 export const GET = api(async () => {
@@ -31,8 +37,8 @@ export const GET = api(async () => {
 
 export const POST = api(async (ctx) => {
   const p = await requireOrgUser();
-  if (p.role === "VIEWER" || p.role === "OPERATOR") {
-    throw new AppError("FORBIDDEN", "Only OWNER/ADMIN/TREASURER/APPROVER can register agents");
+  if (!roleHas(p.role, "agents.manage")) {
+    throw new AppError("FORBIDDEN", "Missing permission agents.manage");
   }
   const b = await ctx.body<unknown>();
   const parsed = registerSchema.safeParse(b);
@@ -41,6 +47,17 @@ export const POST = api(async (ctx) => {
   const exists = await db.agent.findUnique({ where: { orgId_name: { orgId: p.orgId, name: parsed.data.name } } });
   if (exists) throw new AppError("CONFLICT", "An agent with this name already exists in the organisation");
 
+  // Phase 2: signerVerifiedAt is set ONLY after a consumed AGENT_SIGNER
+  // challenge; a bare address string registers the agent unverified.
+  let signerVerifiedAt: Date | null = null;
+  if (parsed.data.signerAddress && parsed.data.signerNonce && parsed.data.signerSignature) {
+    await consumeChallenge({
+      nonce: parsed.data.signerNonce,
+      address: parsed.data.signerAddress,
+      signatureBase64: parsed.data.signerSignature,
+    });
+    signerVerifiedAt = new Date();
+  }
   const agent = await db.agent.create({
     data: {
       orgId: p.orgId,
@@ -48,8 +65,8 @@ export const POST = api(async (ctx) => {
       developer: parsed.data.developer,
       description: parsed.data.description,
       signerAddress: parsed.data.signerAddress,
-      status: parsed.data.signerAddress ? "ACTIVE" : "REGISTERED",
-      signerVerifiedAt: parsed.data.signerAddress ? new Date() : null,
+      status: signerVerifiedAt ? "ACTIVE" : "REGISTERED",
+      signerVerifiedAt,
       createdBy: p.userId,
     },
   });

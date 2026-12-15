@@ -402,10 +402,10 @@ export function WorkOrderDetailView({ publicId }: { publicId: string }) {
                 <h3 className="mb-3 font-semibold">Actions</h3>
                 <div className="flex flex-wrap gap-2">
                   {s === "APPROVED" && canFund ? <Button size="sm" onClick={() => transition.mutate({ act: "fund" })}>Fund escrow</Button> : null}
-                  {s === "FUNDED" ? <Button size="sm" variant="outline" onClick={() => transition.mutate({ act: "accept", providerSim: true })}>[Provider] Accept</Button> : null}
+                  {s === "FUNDED" ? <Button size="sm" variant="outline" onClick={() => transition.mutate({ act: "accept", providerSim: true })}>Accept (provider portal)</Button> : null}
                   {s === "ACCEPTED" ? (
                     <Dialog open={evidenceOpen} onOpenChange={setEvidenceOpen}>
-                      <DialogTrigger asChild><Button size="sm" variant="outline">[Provider] Submit evidence</Button></DialogTrigger>
+                      <DialogTrigger asChild><Button size="sm" variant="outline">Submit evidence (provider portal)</Button></DialogTrigger>
                       <DialogContent>
                         <DialogHeader><DialogTitle>Submit deliverable evidence</DialogTitle></DialogHeader>
                         <p className="text-xs text-muted-foreground">Content stays off-chain; only its SHA-256 hash is recorded as the commitment.</p>
@@ -414,7 +414,7 @@ export function WorkOrderDetailView({ publicId }: { publicId: string }) {
                       </DialogContent>
                     </Dialog>
                   ) : null}
-                  {s === "ACCEPTED" && (wo as { evidenceState?: string }).evidenceState === "SUBMITTED" ? <Button size="sm" variant="outline" onClick={() => transition.mutate({ act: "deliver", providerSim: true })}>[Provider] Mark delivered</Button> : null}
+                  {s === "ACCEPTED" && (wo as { evidenceState?: string }).evidenceState === "SUBMITTED" ? <Button size="sm" variant="outline" onClick={() => transition.mutate({ act: "deliver", providerSim: true })}>Mark delivered (provider portal)</Button> : null}
                   {s === "DELIVERED" && canDecide ? <Button size="sm" onClick={() => transition.mutate({ act: "review_start" })}>Begin review</Button> : null}
                   {s === "IN_REVIEW" && canDecide ? (
                     <>
@@ -437,8 +437,7 @@ export function WorkOrderDetailView({ publicId }: { publicId: string }) {
                   ) : null}
                 </div>
                 <p className="mt-2 text-xs text-muted-foreground">
-                  [Provider] actions are staging simulations executed with the provider claim; production requires the
-                  provider portal (documented gap).
+                  Provider actions execute with your scoped provider key in the Provider portal — the server verifies the key and its scopes on every call.
                 </p>
               </CardContent>
             </Card>

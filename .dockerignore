@@ -1,0 +1,21 @@
+# Phase 5: never bake local secrets/state/build output into images.
+.env
+.env.*
+!.env.example
+db/
+.next/
+node_modules/
+.git/
+*.log
+dev.log
+dev-server.log
+server.log
+tool-results/
+demo/*.mp4
+orzaryn-intro.mp4
+program/**/target/
+__pycache__/
+*.pyc
+coverage/
+playwright-report/
+test-results/

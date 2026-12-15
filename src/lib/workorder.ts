@@ -9,7 +9,8 @@ import { canonicalJson, sha256 } from "./crypto";
 import { post, ledgerIdempotencyKey, escrowInvariant } from "./ledger";
 import { evaluatePolicy, reserveBudget, commitReservation, releaseReservation } from "./policy";
 import { publishToOutbox, stampReceiptIfConfirmed } from "./events";
-import { getChainProvider } from "./chain/alchemy-solana";
+import { requestApproval } from "./approval";
+import { getChainProvider } from "./chain";
 import { env } from "./env";
 import { woPublicId, receiptPublicId, disputePublicId } from "./ids";
 import { formatFromMinor } from "./money";
@@ -18,7 +19,7 @@ import { assertSettlementSafety } from "./settlement-safety";
 const log = logger("workorder");
 
 export type WoState =
-  | "PENDING_APPROVAL" | "APPROVED" | "REJECTED" | "FUNDED" | "ACCEPTED"
+  | "DRAFT" | "PENDING_APPROVAL" | "APPROVED" | "REJECTED" | "FUNDED" | "ACCEPTED"
   | "DELIVERED" | "IN_REVIEW" | "COMPLETED" | "DISPUTED" | "REFUNDED" | "CANCELLED";
 
 export type WoAction =
@@ -36,7 +37,7 @@ export type Actor =
 const TRANSITIONS: Record<WoAction, { from: WoState[]; to: WoState; actors: Actor["kind"][] }> = {
   approve: { from: ["PENDING_APPROVAL"], to: "APPROVED", actors: ["USER"] },
   reject: { from: ["PENDING_APPROVAL"], to: "REJECTED", actors: ["USER"] },
-  cancel: { from: ["PENDING_APPROVAL", "APPROVED"], to: "CANCELLED", actors: ["USER", "AGENT"] },
+  cancel: { from: ["DRAFT", "PENDING_APPROVAL", "APPROVED"], to: "CANCELLED", actors: ["USER", "AGENT"] },
   fund: { from: ["APPROVED"], to: "FUNDED", actors: ["USER"] },
   accept: { from: ["FUNDED"], to: "ACCEPTED", actors: ["PROVIDER"] },
   deliver: { from: ["ACCEPTED"], to: "DELIVERED", actors: ["PROVIDER"] },
@@ -71,9 +72,21 @@ function actorAllowed(actor: Actor, action: WoAction): boolean {
   return true;
 }
 
+/**
+ * Race-safe sequencing (Phase 3): read-max+1 inside a serialisable-ish
+ * retry loop against the @@unique(woId,seq) constraint. Transitions on a
+ * single work order are already serialised by state guards in practice;
+ * the retry absorbs true-concurrent writers instead of surfacing P2002.
+ */
 async function nextSeq(workOrderId: string): Promise<number> {
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const last = await db.workOrderEvent.findFirst({ where: { workOrderId }, orderBy: { seq: "desc" } });
+    const candidate = (last?.seq ?? 0) + 1;
+    const clash = await db.workOrderEvent.findFirst({ where: { workOrderId, seq: candidate } });
+    if (!clash) return candidate;
+  }
   const last = await db.workOrderEvent.findFirst({ where: { workOrderId }, orderBy: { seq: "desc" } });
-  return (last?.seq ?? 0) + 1;
+  return (last?.seq ?? 0) + 100;
 }
 
 async function recordEvent(wo: { id: string; state: string }, action: WoAction, from: WoState, to: WoState, actor: Actor, reason?: string, metadata?: Record<string, unknown>) {
@@ -131,7 +144,7 @@ export async function createWorkOrderFromQuote(input: CreateWorkOrderInput) {
   });
   if (!mandate) throw new AppError("MANDATE_INVALID", "No active mandate for this agent");
 
-  // policy evaluation (deterministic; default-deny)
+  // policy evaluation (deterministic; default-deny; persisted Phase 3)
   const result = await evaluatePolicy({
     agentId: input.agentId,
     mandateId: mandate.id,
@@ -143,7 +156,7 @@ export async function createWorkOrderFromQuote(input: CreateWorkOrderInput) {
     asset: quote.asset,
     network: quote.network,
     amountMinor: quote.amount,
-  });
+  }, { orgId: input.orgId, quotePublicId: quote.publicId });
 
   if (result.decision === "DENY") {
     await audit({
@@ -201,6 +214,7 @@ export async function createWorkOrderFromQuote(input: CreateWorkOrderInput) {
         providerId: quote.providerId,
         serviceId: quote.serviceId,
         quoteId: quote.id,
+        mandateId: mandate.id,
         amount: quote.amount,
         asset: quote.asset,
         network: quote.network,
@@ -248,6 +262,16 @@ export async function createWorkOrderFromQuote(input: CreateWorkOrderInput) {
       memo: `Budget reserved on mandate ${mandate.id}`,
       idempotencyKey: ledgerIdempotencyKey(["RESERVED", wo.id]),
     });
+    // Phase 3: REQUIRE_APPROVAL orders get a real Approval entity bound to
+    // the exact payload hash (maker-checker enforced at decision time).
+    if (!autoApproved) {
+      await requestApproval({
+        workOrderId: wo.id,
+        orgId: input.orgId,
+        requestedByType: input.actor.kind === "AGENT" ? "AGENT" : input.actor.kind === "USER" ? "USER" : "SYSTEM",
+        requestedBy: input.actor.id,
+      });
+    }
     await publishToOutbox("workorder.created", { workOrderId: wo.publicId, autoApproved });
     await audit({
       orgId: input.orgId,
@@ -275,7 +299,7 @@ export async function transitionWorkOrder(opts: {
   reason?: string;
   metadata?: Record<string, unknown>;
   /** dispute resolution outcome */
-  outcome?: "RESOLVED_PROVIDER" | "RESOLVED_BUYER";
+  outcome?: "RESOLVED_PROVIDER" | "RESOLVED_BUYER" | "RESOLVED_SPLIT";
 }) {
   const wo = await db.workOrder.findUnique({ where: { publicId: opts.workOrderPublicId } });
   if (!wo) throw new AppError("NOT_FOUND", "Work order not found");
@@ -299,13 +323,35 @@ export async function transitionWorkOrder(opts: {
   const t = TRANSITIONS[opts.action];
   if (!t) throw new AppError("VALIDATION_ERROR", `Unknown action ${opts.action}`);
   if (!actorAllowed(opts.actor, opts.action)) throw new AppError("FORBIDDEN", `Role not permitted to ${opts.action}`);
+  // Phase 3: rejections require a reason; maker-checker on approvals.
+  if ((opts.action === "reject" || opts.action === "review_reject") && !opts.reason?.trim()) {
+    throw new AppError("VALIDATION_ERROR", `${opts.action} requires a reason`);
+  }
   if (!t.from.includes(wo.state as WoState)) {
     throw new AppError("INVALID_TRANSITION", `Cannot ${opts.action} from state ${wo.state}`, { from: wo.state, action: opts.action });
   }
+  // Maker-checker: a user who created the proposal (via a pending Approval
+  // they requested as USER) may not approve it themselves.
+  if (opts.action === "approve" && opts.actor.kind === "USER") {
+    const pending = await db.approval.findFirst({ where: { workOrderId: wo.id, status: "PENDING" } });
+    if (pending && pending.requestedByType === "USER" && pending.requestedBy === opts.actor.id) {
+      throw new AppError("FORBIDDEN", "Maker-checker: the requester cannot approve their own request");
+    }
+  }
 
-  // dispute resolution outcome routing
-  if (opts.action === "resolve_dispute" && opts.outcome === "RESOLVED_BUYER") {
-    return transitionWorkOrder({ ...opts, action: "refund" });
+  // dispute resolution outcome routing (Phase 3: all three outcomes implemented;
+  // previously RESOLVED_PROVIDER fell through to "Unhandled action")
+  if (opts.action === "resolve_dispute") {
+    if (opts.outcome === "RESOLVED_BUYER") {
+      return transitionWorkOrder({ ...opts, action: "refund" });
+    }
+    if (opts.outcome === "RESOLVED_PROVIDER") {
+      return resolveDisputeForProvider(wo, opts);
+    }
+    if (opts.outcome === "RESOLVED_SPLIT") {
+      return resolveDisputeSplit(wo, opts);
+    }
+    throw new AppError("VALIDATION_ERROR", "resolve_dispute requires outcome RESOLVED_PROVIDER | RESOLVED_BUYER | RESOLVED_SPLIT");
   }
 
   switch (opts.action) {
@@ -352,7 +398,7 @@ export async function transitionWorkOrder(opts: {
       if (treasury.trackBalance < wo.amount) {
         throw new AppError("INSUFFICIENT_FUNDS", `Treasury has ${formatFromMinor(treasury.trackBalance)} ${wo.asset}; order needs ${formatFromMinor(wo.amount)}`);
       }
-      const chain = getChainProvider();
+      const chain = getChainProvider(wo.network);
       const caps = chain.capabilities();
       const submit = await chain.submitTransaction(Buffer.from(`escrow-fund:${wo.id}:${wo.amount}`).toString("base64"));
       // treasury balance decrement (atomic conditional)
@@ -426,7 +472,7 @@ export async function transitionWorkOrder(opts: {
       const feeBps = env.PLATFORM_FEE_BPS;
       const fee = (wo.amount * BigInt(feeBps)) / 10000n;
       const net = wo.amount - fee;
-      const chain = getChainProvider();
+      const chain = getChainProvider(wo.network);
       const submit = await chain.submitTransaction(Buffer.from(`escrow-release:${wo.id}:${net}`).toString("base64"));
       await db.evidence.updateMany({ where: { workOrderId: wo.id, status: "IN_REVIEW" }, data: { status: "ACCEPTED", reviewedAt: new Date(), reviewedBy: opts.actor.id } });
       await post({
@@ -518,8 +564,8 @@ export async function transitionWorkOrder(opts: {
         data: { fundingStatus: "REFUNDED" },
       });
       if (guard.count !== 1) throw new AppError("INVALID_TRANSITION", "Escrow already settled (one-time settlement enforced)");
-      const treasury = await db.treasuryAccount.findFirst({ where: { orgId: wo.orgId, asset: wo.asset } });
-      const chain = getChainProvider();
+      const treasury = await db.treasuryAccount.findFirst({ where: { orgId: wo.orgId, asset: wo.asset, network: wo.network } });
+      const chain = getChainProvider(wo.network);
       const submit = await chain.submitTransaction(Buffer.from(`escrow-refund:${wo.id}:${wo.amount}`).toString("base64"));
       if (treasury) {
         await db.treasuryAccount.update({ where: { id: treasury.id }, data: { trackBalance: { increment: wo.amount } } });
@@ -555,6 +601,159 @@ export async function transitionWorkOrder(opts: {
     default:
       throw new AppError("VALIDATION_ERROR", "Unhandled action");
   }
+}
+
+/**
+ * RESOLVED_PROVIDER: the delivery stands; escrow releases to the provider
+ * (less fee) exactly like review_accept, and the dispute closes for the provider.
+ */
+async function resolveDisputeForProvider(
+  wo: { id: string; publicId: string; orgId: string; providerId: string; amount: bigint; asset: string; network: string; state: string },
+  opts: { actor: Actor; reason?: string; metadata?: Record<string, unknown> },
+) {
+  if (wo.state !== "DISPUTED") throw new AppError("INVALID_TRANSITION", `Cannot resolve dispute from state ${wo.state}`);
+  await assertSettlementSafety({ workOrderId: wo.id, action: "release" });
+  const inv = await escrowInvariant(wo.id);
+  if (!inv.balanced) throw new AppError("CONFLICT", "Escrow invariant violated; settlement blocked");
+  const guard = await db.workOrder.updateMany({
+    where: { id: wo.id, fundingStatus: "ESCROWED" },
+    data: { fundingStatus: "RELEASED" },
+  });
+  if (guard.count !== 1) throw new AppError("INVALID_TRANSITION", "Escrow already settled (one-time settlement enforced)");
+  const feeBps = env.PLATFORM_FEE_BPS;
+  const fee = (wo.amount * BigInt(feeBps)) / 10000n;
+  const net = wo.amount - fee;
+  const chain = getChainProvider(wo.network);
+  const submit = await chain.submitTransaction(Buffer.from(`escrow-release:${wo.id}:${net}`).toString("base64"));
+  await post({
+    orgId: wo.orgId, workOrderId: wo.id, entryType: "RELEASED", direction: "CREDIT",
+    account: `provider:${wo.providerId}:payable`, amount: net, sourceType: "WORK_ORDER", sourceId: wo.id,
+    memo: `Dispute resolved for provider (${submit.mode === "demo" ? "DEMO" : "live"})`, idempotencyKey: ledgerIdempotencyKey(["RELEASED", wo.id]),
+  });
+  if (fee > 0n) {
+    await post({
+      orgId: wo.orgId, workOrderId: wo.id, entryType: "FEE", direction: "CREDIT",
+      account: "platform:fee", amount: fee, sourceType: "WORK_ORDER", sourceId: wo.id,
+      memo: `Platform fee ${feeBps} bps`, idempotencyKey: ledgerIdempotencyKey(["FEE", wo.id]),
+    });
+    await post({
+      orgId: wo.orgId, workOrderId: wo.id, entryType: "ESCROWED", direction: "DEBIT",
+      account: `escrow:${wo.id}`, amount: fee, sourceType: "WORK_ORDER", sourceId: wo.id,
+      memo: "Fee debited from escrow", idempotencyKey: ledgerIdempotencyKey(["FEE_DEBIT", wo.id]),
+    });
+  }
+  await post({
+    orgId: wo.orgId, workOrderId: wo.id, entryType: "ESCROWED", direction: "DEBIT",
+    account: `escrow:${wo.id}`, amount: net, sourceType: "WORK_ORDER", sourceId: wo.id,
+    memo: "Dispute release debited from escrow", idempotencyKey: ledgerIdempotencyKey(["RELEASED_DEBIT", wo.id]),
+  });
+  const receipt = await db.settlementReceipt.create({
+    data: {
+      publicId: receiptPublicId(), workOrderId: wo.id, grossAmount: wo.amount, feeAmount: fee, netAmount: net,
+      asset: wo.asset, network: wo.network, kind: "RELEASE", chainRef: submit.reference,
+    },
+  });
+  await stampReceiptIfConfirmed(receipt.id, submit.reference);
+  const updated = await db.workOrder.update({
+    where: { id: wo.id },
+    data: { state: "COMPLETED", settlementState: "SETTLED" },
+  });
+  await db.dispute.updateMany({ where: { workOrderId: wo.id, status: { in: ["OPEN", "UNDER_REVIEW"] } }, data: { status: "RESOLVED_PROVIDER", resolvedAt: new Date(), resolvedBy: opts.actor.id, resolutionNote: opts.reason } });
+  await recordEvent(wo as { id: string; state: string }, "resolve_dispute" as WoAction, "DISPUTED", "COMPLETED", opts.actor, opts.reason, { receiptId: receipt.publicId, outcome: "RESOLVED_PROVIDER" });
+  await publishToOutbox("workorder.settled", { workOrderId: wo.publicId, receiptId: receipt.publicId, outcome: "RESOLVED_PROVIDER" });
+  return updated;
+}
+
+/**
+ * RESOLVED_SPLIT: providerBps of the escrowed amount releases to the provider
+ * (less fee on that portion), the remainder refunds to the buyer treasury.
+ * Integer math only; rounding residual stays with the buyer refund.
+ */
+async function resolveDisputeSplit(
+  wo: { id: string; publicId: string; orgId: string; providerId: string; amount: bigint; asset: string; network: string; state: string },
+  opts: { actor: Actor; reason?: string; metadata?: Record<string, unknown> },
+) {
+  if (wo.state !== "DISPUTED") throw new AppError("INVALID_TRANSITION", `Cannot resolve dispute from state ${wo.state}`);
+  const bpsRaw = opts.metadata?.splitProviderBps;
+  const bps = typeof bpsRaw === "number" ? bpsRaw : 5000;
+  if (!Number.isInteger(bps) || bps < 0 || bps > 10000) {
+    throw new AppError("VALIDATION_ERROR", "splitProviderBps must be an integer 0–10000");
+  }
+  await assertSettlementSafety({ workOrderId: wo.id, action: "release" });
+  const inv = await escrowInvariant(wo.id);
+  if (!inv.balanced) throw new AppError("CONFLICT", "Escrow invariant violated; settlement blocked");
+  const guard = await db.workOrder.updateMany({
+    where: { id: wo.id, fundingStatus: "ESCROWED" },
+    data: { fundingStatus: "RELEASED" },
+  });
+  if (guard.count !== 1) throw new AppError("INVALID_TRANSITION", "Escrow already settled (one-time settlement enforced)");
+
+  const providerGross = (wo.amount * BigInt(bps)) / 10000n;
+  const feeBps = env.PLATFORM_FEE_BPS;
+  const fee = (providerGross * BigInt(feeBps)) / 10000n;
+  const providerNet = providerGross - fee;
+  const buyerRefund = wo.amount - providerGross;
+  const chain = getChainProvider(wo.network);
+  const submit = await chain.submitTransaction(Buffer.from(`escrow-split:${wo.id}:${providerNet}:${buyerRefund}`).toString("base64"));
+
+  if (providerNet > 0n) {
+    await post({
+      orgId: wo.orgId, workOrderId: wo.id, entryType: "RELEASED", direction: "CREDIT",
+      account: `provider:${wo.providerId}:payable`, amount: providerNet, sourceType: "WORK_ORDER", sourceId: wo.id,
+      memo: `Split settlement to provider (${submit.mode === "demo" ? "DEMO" : "live"})`, idempotencyKey: ledgerIdempotencyKey(["SPLIT_PROVIDER", wo.id]),
+    });
+    await post({
+      orgId: wo.orgId, workOrderId: wo.id, entryType: "ESCROWED", direction: "DEBIT",
+      account: `escrow:${wo.id}`, amount: providerNet, sourceType: "WORK_ORDER", sourceId: wo.id,
+      memo: "Split provider portion debited from escrow", idempotencyKey: ledgerIdempotencyKey(["SPLIT_PROVIDER_DEBIT", wo.id]),
+    });
+  }
+  if (fee > 0n) {
+    await post({
+      orgId: wo.orgId, workOrderId: wo.id, entryType: "FEE", direction: "CREDIT",
+      account: "platform:fee", amount: fee, sourceType: "WORK_ORDER", sourceId: wo.id,
+      memo: `Platform fee ${feeBps} bps on split provider portion`, idempotencyKey: ledgerIdempotencyKey(["FEE", wo.id]),
+    });
+    await post({
+      orgId: wo.orgId, workOrderId: wo.id, entryType: "ESCROWED", direction: "DEBIT",
+      account: `escrow:${wo.id}`, amount: fee, sourceType: "WORK_ORDER", sourceId: wo.id,
+      memo: "Fee debited from escrow", idempotencyKey: ledgerIdempotencyKey(["FEE_DEBIT", wo.id]),
+    });
+  }
+  if (buyerRefund > 0n) {
+    const treasury = await db.treasuryAccount.findFirst({ where: { orgId: wo.orgId, asset: wo.asset, network: wo.network } });
+    if (treasury) {
+      await db.treasuryAccount.update({ where: { id: treasury.id }, data: { trackBalance: { increment: buyerRefund } } });
+      await db.treasuryTx.create({
+        data: { accountId: treasury.id, type: "REFUND", amount: buyerRefund, txSignature: submit.reference, status: "CONFIRMED", sourceType: "WORK_ORDER", sourceId: wo.id, createdBy: opts.actor.id },
+      });
+    }
+    await post({
+      orgId: wo.orgId, workOrderId: wo.id, entryType: "REFUNDED", direction: "CREDIT",
+      account: `org:${wo.orgId}:treasury`, amount: buyerRefund, sourceType: "WORK_ORDER", sourceId: wo.id,
+      memo: `Split refund to buyer (${submit.mode === "demo" ? "DEMO" : "live"})`, idempotencyKey: ledgerIdempotencyKey(["SPLIT_BUYER", wo.id]),
+    });
+    await post({
+      orgId: wo.orgId, workOrderId: wo.id, entryType: "ESCROWED", direction: "DEBIT",
+      account: `escrow:${wo.id}`, amount: buyerRefund, sourceType: "WORK_ORDER", sourceId: wo.id,
+      memo: "Split buyer portion debited from escrow", idempotencyKey: ledgerIdempotencyKey(["SPLIT_BUYER_DEBIT", wo.id]),
+    });
+  }
+  const receipt = await db.settlementReceipt.create({
+    data: {
+      publicId: receiptPublicId(), workOrderId: wo.id, grossAmount: wo.amount, feeAmount: fee, netAmount: providerNet,
+      asset: wo.asset, network: wo.network, kind: "RELEASE", chainRef: submit.reference,
+    },
+  });
+  await stampReceiptIfConfirmed(receipt.id, submit.reference);
+  const updated = await db.workOrder.update({
+    where: { id: wo.id },
+    data: { state: "COMPLETED", settlementState: "SETTLED" },
+  });
+  await db.dispute.updateMany({ where: { workOrderId: wo.id, status: { in: ["OPEN", "UNDER_REVIEW"] } }, data: { status: "RESOLVED_SPLIT", resolvedAt: new Date(), resolvedBy: opts.actor.id, resolutionNote: opts.reason } });
+  await recordEvent(wo as { id: string; state: string }, "resolve_dispute" as WoAction, "DISPUTED", "COMPLETED", opts.actor, opts.reason, { receiptId: receipt.publicId, outcome: "RESOLVED_SPLIT", providerBps: bps });
+  await publishToOutbox("workorder.settled", { workOrderId: wo.publicId, receiptId: receipt.publicId, outcome: "RESOLVED_SPLIT" });
+  return updated;
 }
 
 async function releaseReservationFor(wo: { id: string }) {

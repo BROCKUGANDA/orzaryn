@@ -25,7 +25,9 @@ export async function orzFetch<T>(
   const headers: Record<string, string> = {};
   if (opts.body !== undefined) headers["content-type"] = "application/json";
   if (opts.agentKey) headers["x-orz-key"] = opts.agentKey;
-  if (opts.providerKey) headers["x-orz-provider"] = opts.providerKey;
+  // Phase 2/6: providerKey is now the scoped ozp_ API key (full secret),
+  // sent as x-orz-provider-key — never a bare provider id.
+  if (opts.providerKey) headers["x-orz-provider-key"] = opts.providerKey;
   if (opts.idempotencyKey) headers["idempotency-key"] = opts.idempotencyKey;
   const res = await fetch(path, {
     method: opts.method ?? (opts.body !== undefined ? "POST" : "GET"),

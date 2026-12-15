@@ -73,6 +73,7 @@ model Organisation {
   name      String
   slug      String   @unique
   status    String   @default("ACTIVE") // ACTIVE | SUSPENDED
+  budgetTimezone String @default("UTC") // Phase 3: org-local budget windows
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   memberships Membership[]
@@ -82,6 +83,9 @@ model Organisation {
   invitations Invitation[]
   workOrders WorkOrder[]
   treasuryAccounts TreasuryAccount[]
+  paymentIntents PaymentIntent[]
+  policyDecisions PolicyDecision[]
+  approvals    Approval[]
   ledgerEntries LedgerEntry[]
   auditLogs AuditLog[]
 }
@@ -147,6 +151,8 @@ model ApiKey {
   secretHash String // sha256 of secret
   status     String   @default("ACTIVE") // ACTIVE | REVOKED
   scopes     String   @default("agent") // comma-separated
+  label      String? // ADR-009: human label for the credential
+  expiresAt  DateTime? // ADR-009: null = no expiry (enforced in agentFromApiKey)
   lastUsedAt DateTime?
   createdAt  DateTime @default(now())
   revokedAt  DateTime?
@@ -183,11 +189,14 @@ model Mandate {
   validUntil       DateTime
   termsHash        String // hash of canonical mandate terms
   createdBy        String
+  supersedesId     String? // previous mandate version this one supersedes
   revokedAt        DateTime?
   revokeReason     String?
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
   reservations     BudgetReservation[]
+  decisions        PolicyDecision[]
+  workOrders       WorkOrder[]
   @@index([agentId, status])
 }
 
@@ -222,13 +231,31 @@ model Provider {
   reviewedBy    String?
   reviewedAt    DateTime?
   reviewNote    String?
+  payoutWallets String   @default("{}") // ADR-009: JSON map network -> payout address
   submittedBy   String? // userId
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
   services      Service[]
   quotes        Quote[]
   workOrders    WorkOrder[]
+  apiKeys       ProviderKey[]
   @@index([status])
+}
+
+model ProviderKey {
+  id         String    @id @default(cuid())
+  providerId String
+  provider   Provider  @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  keyId      String    @unique // public identifier, e.g. ozp_...
+  secretHash String // sha256 of secret
+  status     String    @default("ACTIVE") // ACTIVE | REVOKED
+  scopes     String    @default("evidence:submit,order:accept") // comma-separated
+  label      String?
+  expiresAt  DateTime?
+  lastUsedAt DateTime?
+  createdAt  DateTime  @default(now())
+  revokedAt  DateTime?
+  @@index([providerId, status])
 }
 
 model Service {
@@ -291,6 +318,8 @@ model WorkOrder {
   serviceId    String
   service      Service  @relation(fields: [serviceId], references: [id], onDelete: Cascade)
   quoteId      String?
+  mandateId    String? // Phase 3: mandate version that authorised this order
+  mandate      Mandate? @relation(fields: [mandateId], references: [id])
   // money (BigInt minor units)
   amount       BigInt
   feeAmount    BigInt   @default(0)
@@ -311,6 +340,7 @@ model WorkOrder {
   updatedAt    DateTime @updatedAt
   events       WorkOrderEvent[]
   evidence     Evidence[]
+  approvals    Approval[]
   dispute      Dispute?
   receipts     SettlementReceipt[]
   ledgerEntries LedgerEntry[]
@@ -368,7 +398,9 @@ model Evidence {
   reviewNote   String?
   reviewedBy   String?
   reviewedAt   DateTime?
+  scanStatus   String   @default("UNSCANNED") // UNSCANNED | CLEAN | QUARANTINED (Phase 3 fail-closed hook)
   createdAt    DateTime @default(now())
+  accessLogs   EvidenceAccessLog[]
   @@unique([workOrderId, version])
 }
 
@@ -401,7 +433,9 @@ model TreasuryAccount {
   trackBalance BigInt  @default(0) // ledger-tracked available balance (minor units)
   createdAt   DateTime @default(now())
   transactions TreasuryTx[]
+  paymentIntents PaymentIntent[]
   @@index([orgId])
+  @@index([orgId, asset, network])
 }
 
 model TreasuryTx {
@@ -417,6 +451,35 @@ model TreasuryTx {
   createdBy   String?
   createdAt   DateTime @default(now())
   @@index([accountId])
+}
+
+// ADR-009: deposit instruction observed on-chain before any credit.
+model PaymentIntent {
+  id                    String    @id @default(cuid())
+  publicId              String    @unique // PI-XXXXXX
+  orgId                 String
+  org                   Organisation    @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  treasuryAccountId     String?
+  treasuryAccount       TreasuryAccount? @relation(fields: [treasuryAccountId], references: [id], onDelete: SetNull)
+  asset                 String
+  network               String
+  amount                BigInt
+  destinationAddress    String
+  status                String    @default("PENDING") // PENDING | DETECTED | CREDITED | EXPIRED | FAILED
+  chainTxRef            String?
+  confirmations         Int       @default(0)
+  requiredConfirmations Int       @default(1)
+  senderAddress         String?
+  detectedAt            DateTime?
+  confirmedAt           DateTime?
+  creditedAt            DateTime?
+  expiresAt             DateTime
+  memo                  String?
+  createdBy             String?
+  createdAt             DateTime  @default(now())
+  @@index([orgId, status])
+  @@index([status, expiresAt])
+  @@index([network, destinationAddress])
 }
 
 model LedgerEntry {
@@ -451,6 +514,7 @@ model SettlementReceipt {
   asset        String   @default("USDC")
   network      String   @default("solana-devnet")
   kind         String // RELEASE | REFUND
+  settlementMode String   @default("LEDGER_ONLY") // ADR-009: LEDGER_ONLY | PROGRAM | CUSTODIAL
   chainRef     String? // tx signature or DEMO:<id>
   confirmedAt  DateTime? // set when an escrow_confirmed webhook matches chainRef
   createdAt    DateTime @default(now())
@@ -497,7 +561,8 @@ model EventCheckpoint {
 }
 
 model IdempotencyKey {
-  key            String   @id
+  id             String   @id @default(cuid())
+  key            String
   endpoint       String
   requestHash    String
   responseStatus Int?
@@ -505,7 +570,9 @@ model IdempotencyKey {
   principalId    String
   createdAt      DateTime @default(now())
   expiresAt      DateTime
+  @@unique([principalId, key])
   @@index([principalId, endpoint])
+  @@index([expiresAt])
 }
 
 model AuditLog {
@@ -520,8 +587,11 @@ model AuditLog {
   metadata    String   @default("{}")
   ip          String?
   requestId   String?
+  entryHash   String? // ADR-009: tamper-evident hash chain (written by audit.ts)
+  prevHash    String?
   createdAt   DateTime @default(now())
   @@index([orgId, createdAt])
+  @@index([entryHash])
 }
 
 model ReconciliationRecord {
@@ -543,4 +613,76 @@ model SystemControl {
   reason    String?
   updatedBy String?
   updatedAt DateTime @updatedAt
+}
+
+// ── Phase 3: persisted policy decisions, approvals, evidence access ──────────
+
+model PolicyDecision {
+  id                String   @id @default(cuid())
+  orgId             String
+  org               Organisation @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  agentId           String?
+  mandateId         String?
+  mandate           Mandate? @relation(fields: [mandateId], references: [id])
+  mandateVersion    Int?
+  providerId        String?
+  serviceId         String?
+  quotePublicId     String?
+  workOrderPublicId String?
+  decision          String // APPROVE | REQUIRE_APPROVAL | DENY
+  reasonCodes       String   @default("[]") // JSON array of reason codes
+  checks            String   @default("[]") // JSON array of {code, passed, detail}
+  amount            BigInt
+  asset             String
+  network           String
+  decisionHash      String // canonical hash over decision inputs+outputs
+  policyVersion     String   @default("1")
+  createdAt         DateTime @default(now())
+  @@index([orgId, createdAt])
+  @@index([agentId, createdAt])
+}
+
+model Approval {
+  id              String   @id @default(cuid())
+  workOrderId     String
+  workOrder       WorkOrder @relation(fields: [workOrderId], references: [id], onDelete: Cascade)
+  orgId           String
+  org             Organisation @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  requestedByType String // USER | AGENT | SYSTEM
+  requestedBy     String
+  payloadHash     String // canonical hash of exact approval payload
+  status          String   @default("PENDING") // PENDING | APPROVED | REJECTED | EXPIRED | SUPERSEDED
+  expiresAt       DateTime
+  decidedBy       String?
+  decidedAt       DateTime?
+  decisionReason  String?
+  actors          ApprovalActor[]
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  @@index([orgId, status])
+  @@index([workOrderId])
+}
+
+model ApprovalActor {
+  id          String   @id @default(cuid())
+  approvalId  String
+  approval    Approval @relation(fields: [approvalId], references: [id], onDelete: Cascade)
+  actorType   String // USER | AGENT | SYSTEM
+  actorId     String
+  action      String // REQUESTED | APPROVED | REJECTED | EXPIRED
+  payloadHash String
+  reason      String?
+  createdAt   DateTime @default(now())
+  @@index([approvalId])
+}
+
+model EvidenceAccessLog {
+  id         String   @id @default(cuid())
+  evidenceId String
+  evidence   Evidence @relation(fields: [evidenceId], references: [id], onDelete: Cascade)
+  actorType  String // USER | PROVIDER | AGENT | SYSTEM
+  actorId    String
+  action     String // VIEW_METADATA | DOWNLOAD | SUBMIT | QUARANTINED
+  createdAt  DateTime @default(now())
+  @@index([evidenceId])
 }

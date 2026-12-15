@@ -1,20 +1,20 @@
 // ORZARYN — operations console API (Stage 22): metrics, kill switch, DLQ replay
+// Phase 2: global powers require platform-operator authority (SF-8 fix).
 import { z } from "zod";
 import { api } from "@/lib/api";
 import { AppError, ok } from "@/lib/errors";
 import { requireOrgUser } from "@/lib/auth";
+import { requirePlatformOperator } from "@/lib/operator";
 import { db } from "@/lib/db";
 import { audit } from "@/lib/audit";
-import { getChainProvider } from "@/lib/chain/alchemy-solana";
+import { getChainProvider } from "@/lib/chain";
 import { processInboxOnce } from "@/lib/events";
 
 export const dynamic = "force-dynamic";
 
 export const GET = api(async () => {
   const p = await requireOrgUser();
-  if (p.role !== "OWNER" && p.role !== "ADMIN") {
-    throw new AppError("FORBIDDEN", "Operations console is restricted to OWNER/ADMIN");
-  }
+  requirePlatformOperator(p);
   const [control, chainHealth, caps] = await Promise.all([
     db.systemControl.findUnique({ where: { id: "global" } }),
     getChainProvider().health(),
@@ -47,7 +47,7 @@ const actionSchema = z.object({
 
 export const POST = api(async (ctx) => {
   const p = await requireOrgUser();
-  if (p.role !== "OWNER" && p.role !== "ADMIN") throw new AppError("FORBIDDEN", "Restricted");
+  requirePlatformOperator(p);
   const b = await ctx.body<unknown>();
   const parsed = actionSchema.safeParse(b);
   if (!parsed.success) throw new AppError("VALIDATION_ERROR", "Invalid ops action", parsed.error.flatten().fieldErrors);

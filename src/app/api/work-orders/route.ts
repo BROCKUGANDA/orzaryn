@@ -1,10 +1,13 @@
-// ORZARYN — work orders (Stage 11): list + create (policy-gated)
+// ORZARYN — work orders (Stage 11, Phase 2): list + create (policy-gated).
+// Phase 2: user-mode creation requires an explicit agentId and the
+// purchases.propose permission — never an implicit "first ACTIVE agent".
 import { z } from "zod";
 import { api, idempotentGuard, idempotentStore } from "@/lib/api";
 import { AppError, ok } from "@/lib/errors";
 import { agentFromApiKey, requireOrgUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { createWorkOrderFromQuote, assertAgentCanPurchase } from "@/lib/workorder";
+import { roleHas } from "@/lib/rbac";
 
 export const dynamic = "force-dynamic";
 
@@ -24,7 +27,10 @@ export const GET = api(async (ctx) => {
   return ok(workOrders);
 });
 
-const createSchema = z.object({ quotePublicId: z.string().min(3) });
+const createSchema = z.object({
+  quotePublicId: z.string().min(3),
+  agentId: z.string().min(1).optional(),
+});
 
 export const POST = api(async (ctx) => {
   const b = await ctx.body<unknown>();
@@ -55,15 +61,16 @@ export const POST = api(async (ctx) => {
 
   // ── user mode (manual purchase by an operator on behalf of an agent) ──
   const p = await requireOrgUser();
-  if (p.role === "VIEWER") throw new AppError("FORBIDDEN", "Viewers cannot create purchases");
+  if (!roleHas(p.role, "purchases.propose")) {
+    throw new AppError("FORBIDDEN", "Missing permission purchases.propose");
+  }
   const parsed = createSchema.safeParse(b);
   if (!parsed.success) throw new AppError("VALIDATION_ERROR", "quotePublicId required");
-  // user-initiated purchases act through a named agent context
-  const agent = await db.agent.findFirst({
-    where: { orgId: p.orgId, status: "ACTIVE" },
-    orderBy: { createdAt: "asc" },
-  });
-  if (!agent) throw new AppError("VALIDATION_ERROR", "No ACTIVE agent in the organisation to attach this purchase to");
+  if (!parsed.data.agentId) {
+    throw new AppError("VALIDATION_ERROR", "agentId is required: purchases must name the agent they act for");
+  }
+  const agent = await db.agent.findFirst({ where: { id: parsed.data.agentId, orgId: p.orgId } });
+  if (!agent) throw new AppError("NOT_FOUND", "Agent not found in this organisation");
   const idem = await idempotentGuard(ctx, "work-orders.create", parsed.data);
   if (idem.replay && idem.previous) {
     return new Response(idem.previous.body, {
